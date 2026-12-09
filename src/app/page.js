@@ -14,25 +14,45 @@ export default function Home() {
   const [cursoSeleccionado, setCursoSeleccionado] = useState('')
   const [alumnos, setAlumnos] = useState([])
   const [asistencias, setAsistencias] = useState({})
-  const [conteos, setConteos] = useState({}) 
+  const [conteos, setConteos] = useState({})
   const [fecha, setFecha] = useState(new Date().toISOString().split('T')[0])
   const [pestaña, setPestaña] = useState('asistencia')
   const [contenidoClase, setContenidoClase] = useState('')
   const [actividadesClase, setActividadesClase] = useState('')
   const [obsClase, setObsClase] = useState('')
   const [calificacionesCurso, setCalificacionesCurso] = useState({})
-  
+
   // Estado para el núcleo activo en la solapa de puntos
   const [nucleoPuntosActivo, setNucleoPuntosActivo] = useState(1)
-  
+
   // Selector de mes y estados para la planilla matriz con filtro seguro
   const [mesSeleccionado, setMesSeleccionado] = useState(new Date().toISOString().slice(0, 7))
   const [fechasMatriz, setFechasMatriz] = useState([])
   const [registrosMatriz, setRegistrosMatriz] = useState([])
 
   const [alumnoInformeId, setAlumnoInformeId] = useState('')
-  const [historialAlumno, setHistorialAlumno] = useState([])
-  const [informeCursoStats, setInformeCursoStats] = useState({ totalClases: 0, presentismos: 0, ausentismos: 0, pctAsistencia: 0, pctAprobados: 0 })
+  const [historialAlumno, setHistorialAlumno] = useState({ asistencias: [], puntos: [] })
+  const [informeCursoStats, setInformeCursoStats] = useState({
+    totalClases: 0,
+    diasConAsistencia: 0,
+    clasesDesarrolladas: 0,
+    presentes: 0,
+    tardes: 0,
+    ausentes: 0,
+    pctAsistencia: 0,
+    pctAprobados: 0,
+    promedioGeneral: null,
+    desaprobadosCount: 0,
+    totalNotasFinales: 0,
+    nucleosDesarrolladosDetectados: 0
+  })
+
+  // Estados para informe de cierre anual / memoria institucional (por curso)
+  const [clasesPlanificadasPorCurso, setClasesPlanificadasPorCurso] = useState({})
+  const [nucleosPrevistosPorCurso, setNucleosPrevistosPorCurso] = useState({})
+  const [ajusteNucleosPorCurso, setAjusteNucleosPorCurso] = useState({})
+  const [observacionesCierrePorCurso, setObservacionesCierrePorCurso] = useState({})
+
   const [historialClases, setHistorialClases] = useState([])
   const [nuevoCursoNombre, setNuevoCursoNombre] = useState('')
   const [nuevoAlumnoApellido, setNuevoAlumnoApellido] = useState('')
@@ -56,8 +76,8 @@ export default function Home() {
   const [motivoAusencia, setMotivoAusencia] = useState('')
   const [historialAusencias, setHistorialAusencias] = useState([])
 
-  const logoSrc = "/icon.png"
-  const MI_WHATSAPP = "5493516826342"
+  const logoSrc = '/icon.png'
+  const MI_WHATSAPP = '5493516826342'
 
   useEffect(() => {
     async function verificarSesion() {
@@ -91,7 +111,12 @@ export default function Home() {
   }
 
   const cargarAnuncioGlobal = async () => {
-    const { data } = await supabase.from('anuncios_admin').select('*').eq('activo', true).order('created_at', { ascending: false }).limit(1)
+    const { data } = await supabase
+      .from('anuncios_admin')
+      .select('*')
+      .eq('activo', true)
+      .order('created_at', { ascending: false })
+      .limit(1)
     if (data && data.length > 0) setAnuncioActivo(data[0].mensaje)
   }
 
@@ -106,7 +131,13 @@ export default function Home() {
         alert('Error: ' + error.message)
       } else if (data.user) {
         await supabase.from('perfiles').insert([
-          { id: data.user.id, nombre_completo: nombreInput, rol: 'profe', estado_suscripcion: 'activo', vence_el: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0] }
+          {
+            id: data.user.id,
+            nombre_completo: nombreInput,
+            rol: 'profe',
+            estado_suscripcion: 'activo',
+            vence_el: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]
+          }
         ])
         alert('¡Cuenta creada con éxito!')
       }
@@ -138,75 +169,157 @@ export default function Home() {
     cargarAusenciasDocentes()
   }, [usuario])
 
-  const cargarHistorialClasesGuardadas = async (cId) => {
+  // Recalcula asistencia real desde la tabla 'asistencias' y cruza con 'clases'
+  const recalcularEstadisticasCurso = async (cId, listaAlumnos, mapaCalificacionesActual) => {
     if (!cId) return
-    const { data: cls } = await supabase.from('clases').select('*').eq('curso_id', cId).order('fecha', { ascending: false })
-    if (cls) {
-      setHistorialClases(cls)
-      let tPres = 0
-      let tAus = 0
-      cls.forEach(c => {
-        tPres += (c.presentes || 0)
-        tAus += (c.ausentes || 0)
-      })
-      const totalAsis = tPres + tAus
-      const pctA = totalAsis > 0 ? Math.round((tPres / totalAsis) * 100) : 0
 
-      setInformeCursoStats(prev => ({
-        ...prev,
-        totalClases: cls.length,
-        presentismos: tPres,
-        ausentismos: tAus,
-        pctAsistencia: pctA
-      }))
-    } else {
-      setHistorialClases([])
+    const { data: cls } = await supabase
+      .from('clases')
+      .select('*')
+      .eq('curso_id', cId)
+      .order('fecha', { ascending: false })
+
+    const clasesGuardadas = cls || []
+    setHistorialClases(clasesGuardadas)
+
+    const alumnoIds = (listaAlumnos || []).map((a) => a.id)
+    let presentes = 0
+    let tardes = 0
+    let ausentes = 0
+    let fechasUnicasAsis = new Set()
+
+    if (alumnoIds.length > 0) {
+      const { data: asisRows } = await supabase
+        .from('asistencias')
+        .select('alumno_id, fecha, estado')
+        .in('alumno_id', alumnoIds)
+
+      ;(asisRows || []).forEach((r) => {
+        if (r.fecha) fechasUnicasAsis.add(r.fecha)
+        if (r.estado === 'PRESENTE') presentes++
+        else if (r.estado === 'TARDE') tardes++
+        else if (r.estado === 'AUSENTE') ausentes++
+      })
     }
+
+    const totalRegistrosAsis = presentes + tardes + ausentes
+    const pctAsisReal =
+      totalRegistrosAsis > 0 ? Math.round(((presentes + tardes) / totalRegistrosAsis) * 100) : 0
+
+    const diasConAsistencia = fechasUnicasAsis.size
+    const totalClasesLibro = clasesGuardadas.length
+    const clasesDesarrolladas = Math.max(totalClasesLibro, diasConAsistencia)
+
+    // Calificaciones y núcleos detectados
+    const notasFinales = []
+    const nucleosConActividad = new Set()
+
+    Object.values(mapaCalificacionesActual || {}).forEach((porNucleo) => {
+      Object.entries(porNucleo || {}).forEach(([nucKey, reg]) => {
+        const tieneDato =
+          (reg.nota_final !== null && reg.nota_final !== undefined && reg.nota_final !== '') ||
+          (reg.nota_regular !== null && reg.nota_regular !== undefined && reg.nota_regular !== '') ||
+          (reg.recu_1 !== null && reg.recu_1 !== undefined && reg.recu_1 !== '') ||
+          (reg.recu_2 !== null && reg.recu_2 !== undefined && reg.recu_2 !== '')
+        if (tieneDato) nucleosConActividad.add(Number(nucKey))
+
+        if (reg.nota_final !== null && reg.nota_final !== undefined && reg.nota_final !== '') {
+          notasFinales.push(Number(reg.nota_final))
+        }
+      })
+    })
+
+    if (alumnoIds.length > 0) {
+      const { data: ptsRows } = await supabase
+        .from('puntos_nucleo')
+        .select('nucleo_numero, puntos')
+        .in('alumno_id', alumnoIds)
+
+      ;(ptsRows || []).forEach((p) => {
+        if ((p.puntos || 0) > 0 && p.nucleo_numero) {
+          nucleosConActividad.add(Number(p.nucleo_numero))
+        }
+      })
+    }
+
+    const totalNotasFinales = notasFinales.length
+    const notasAprobadas = notasFinales.filter((n) => n >= 6).length
+    const desaprobadosCount = notasFinales.filter((n) => n < 6).length
+    const pctApr = totalNotasFinales > 0 ? Math.round((notasAprobadas / totalNotasFinales) * 100) : 0
+    const promedioGeneral =
+      totalNotasFinales > 0
+        ? (notasFinales.reduce((acc, n) => acc + n, 0) / totalNotasFinales).toFixed(2)
+        : null
+
+    setInformeCursoStats({
+      totalClases: totalClasesLibro,
+      diasConAsistencia,
+      clasesDesarrolladas,
+      presentes,
+      tardes,
+      ausentes,
+      pctAsistencia: pctAsisReal,
+      pctAprobados: pctApr,
+      promedioGeneral,
+      desaprobadosCount,
+      totalNotasFinales,
+      nucleosDesarrolladosDetectados: nucleosConActividad.size
+    })
   }
 
   useEffect(() => {
     if (!cursoSeleccionado || !usuario) return
     async function cargarDatosCurso() {
-      const { data: alms } = await supabase.from('alumnos').select('*').eq('curso_id', cursoSeleccionado).order('apellido')
-      if (alms) {
-        setAlumnos(alms)
-        if (alms.length > 0) setAlumnoInformeId(alms[0].id)
-        const inicialesAsis = {}
-        alms.forEach((a) => (inicialesAsis[a.id] = 'PRESENTE'))
-        setAsistencias(inicialesAsis)
+      const { data: alms } = await supabase
+        .from('alumnos')
+        .select('*')
+        .eq('curso_id', cursoSeleccionado)
+        .order('apellido')
 
-        const { data: conts } = await supabase.from('conteo_participaciones').select('*').eq('fecha', fecha)
-        const mapaConteos = {}
-        alms.forEach((a) => {
-          const encontrado = conts?.find((c) => c.alumno_id === a.id)
-          mapaConteos[a.id] = encontrado ? encontrado.cantidad : 0
-        })
-        setConteos(mapaConteos)
-
-        const alumnoIds = alms.map(a => a.id)
-        if (alumnoIds.length > 0) {
-          const { data: cals } = await supabase.from('calificaciones').select('*').in('alumno_id', alumnoIds)
-          const mapaCals = {}
-          let totalNotasFinales = 0
-          let notasAprobadas = 0
-
-          ;(cals || []).forEach(c => {
-            if (!mapaCals[c.alumno_id]) mapaCals[c.alumno_id] = {}
-            mapaCals[c.alumno_id][c.nucleo] = c
-
-            if (c.nota_final !== null && c.nota_final !== undefined) {
-              totalNotasFinales++
-              if (c.nota_final >= 6) notasAprobadas++
-            }
-          })
-          setCalificacionesCurso(mapaCals)
-
-          const pctApr = totalNotasFinales > 0 ? Math.round((notasAprobadas / totalNotasFinales) * 100) : 0
-          setInformeCursoStats(prev => ({ ...prev, pctAprobados: pctApr }))
-        }
+      const listaAlumnos = alms || []
+      setAlumnos(listaAlumnos)
+      if (listaAlumnos.length > 0) {
+        setAlumnoInformeId((prev) =>
+          listaAlumnos.some((a) => a.id === prev) ? prev : listaAlumnos[0].id
+        )
+      } else {
+        setAlumnoInformeId('')
       }
 
-      await cargarHistorialClasesGuardadas(cursoSeleccionado)
+      const inicialesAsis = {}
+      listaAlumnos.forEach((a) => {
+        inicialesAsis[a.id] = 'PRESENTE'
+      })
+      setAsistencias(inicialesAsis)
+
+      const { data: conts } = await supabase
+        .from('conteo_participaciones')
+        .select('*')
+        .eq('fecha', fecha)
+
+      const mapaConteos = {}
+      listaAlumnos.forEach((a) => {
+        const encontrado = conts?.find((c) => c.alumno_id === a.id)
+        mapaConteos[a.id] = encontrado ? encontrado.cantidad : 0
+      })
+      setConteos(mapaConteos)
+
+      let mapaCals = {}
+      const alumnoIds = listaAlumnos.map((a) => a.id)
+      if (alumnoIds.length > 0) {
+        const { data: cals } = await supabase
+          .from('calificaciones')
+          .select('*')
+          .in('alumno_id', alumnoIds)
+
+        ;(cals || []).forEach((c) => {
+          if (!mapaCals[c.alumno_id]) mapaCals[c.alumno_id] = {}
+          mapaCals[c.alumno_id][c.nucleo] = c
+        })
+      }
+      setCalificacionesCurso(mapaCals)
+
+      await recalcularEstadisticasCurso(cursoSeleccionado, listaAlumnos, mapaCals)
     }
     cargarDatosCurso()
   }, [cursoSeleccionado, fecha, usuario])
@@ -214,8 +327,8 @@ export default function Home() {
   useEffect(() => {
     if (pestaña === 'resumen' && cursoSeleccionado && usuario && alumnos.length > 0) {
       async function cargarMatrizAsistencias() {
-        const alumnoIds = alumnos.map(a => a.id)
-        
+        const alumnoIds = alumnos.map((a) => a.id)
+
         const { data: asisData } = await supabase
           .from('asistencias')
           .select('*')
@@ -223,9 +336,11 @@ export default function Home() {
           .order('fecha', { ascending: true })
 
         if (asisData) {
-          const registrosFiltrados = asisData.filter(item => item.fecha && item.fecha.startsWith(mesSeleccionado))
-          const setFechas = [...new Set(registrosFiltrados.map(item => item.fecha))]
-          
+          const registrosFiltrados = asisData.filter(
+            (item) => item.fecha && item.fecha.startsWith(mesSeleccionado)
+          )
+          const setFechas = [...new Set(registrosFiltrados.map((item) => item.fecha))]
+
           setFechasMatriz(setFechas)
           setRegistrosMatriz(registrosFiltrados)
         }
@@ -235,7 +350,10 @@ export default function Home() {
   }, [pestaña, cursoSeleccionado, alumnos, usuario, mesSeleccionado])
 
   const cargarAgenda = async () => {
-    const { data } = await supabase.from('agenda').select('*, cursos(nombre)').order('fecha', { ascending: true })
+    const { data } = await supabase
+      .from('agenda')
+      .select('*, cursos(nombre)')
+      .order('fecha', { ascending: true })
     if (data) setAgendaEventos(data)
   }
 
@@ -245,7 +363,13 @@ export default function Home() {
       return
     }
     const { error } = await supabase.from('agenda').insert([
-      { tipo: tipoEvento, titulo: tituloEvento, fecha: fechaEvento, curso_id: cursoEventoId, user_id: usuario.id }
+      {
+        tipo: tipoEvento,
+        titulo: tituloEvento,
+        fecha: fechaEvento,
+        curso_id: cursoEventoId,
+        user_id: usuario.id
+      }
     ])
 
     if (error) {
@@ -265,7 +389,10 @@ export default function Home() {
   }
 
   const cargarAusenciasDocentes = async () => {
-    const { data } = await supabase.from('licencias_docentes').select('*').order('fecha', { ascending: false })
+    const { data } = await supabase
+      .from('licencias_docentes')
+      .select('*')
+      .order('fecha', { ascending: false })
     if (data) setHistorialAusencias(data)
   }
 
@@ -275,7 +402,12 @@ export default function Home() {
       return
     }
     const { error } = await supabase.from('licencias_docentes').insert([
-      { fecha: fechaAusencia, tipo: tipoAusencia, motivo: motivoAusencia, user_id: usuario.id }
+      {
+        fecha: fechaAusencia,
+        tipo: tipoAusencia,
+        motivo: motivoAusencia,
+        user_id: usuario.id
+      }
     ])
 
     if (error) {
@@ -295,7 +427,7 @@ export default function Home() {
   }
 
   const hoyStr = new Date().toISOString().split('T')[0]
-  const eventosPendientes = agendaEventos.filter(ev => ev.fecha >= hoyStr)
+  const eventosPendientes = agendaEventos.filter((ev) => ev.fecha >= hoyStr)
 
   const calcularDiasFaltantes = (fechaEv) => {
     const fHoy = new Date(hoyStr)
@@ -313,8 +445,14 @@ export default function Home() {
   useEffect(() => {
     if (pestaña === 'informeAlumno' && alumnoInformeId) {
       async function cargarHistorialAlumno() {
-        const { data: asis } = await supabase.from('asistencias').select('*').eq('alumno_id', alumnoInformeId)
-        const { data: pts } = await supabase.from('puntos_nucleo').select('*').eq('alumno_id', alumnoInformeId)
+        const { data: asis } = await supabase
+          .from('asistencias')
+          .select('*')
+          .eq('alumno_id', alumnoInformeId)
+        const { data: pts } = await supabase
+          .from('puntos_nucleo')
+          .select('*')
+          .eq('alumno_id', alumnoInformeId)
         setHistorialAlumno({ asistencias: asis || [], puntos: pts || [] })
       }
       cargarHistorialAlumno()
@@ -328,17 +466,24 @@ export default function Home() {
   }, [pestaña, perfil])
 
   const cargarProfesAdmin = async () => {
-    const { data } = await supabase.from('perfiles').select('*').order('created_at', { ascending: false })
+    const { data } = await supabase
+      .from('perfiles')
+      .select('*')
+      .order('created_at', { ascending: false })
     if (data) setListaProfesAdmin(data)
   }
 
   const extenderSuscripcionAdmin = async (id, dias) => {
     const { data: p } = await supabase.from('perfiles').select('vence_el').eq('id', id).single()
-    const fechaBase = p?.vence_el && new Date(p.vence_el) > new Date() ? new Date(p.vence_el) : new Date()
+    const fechaBase =
+      p?.vence_el && new Date(p.vence_el) > new Date() ? new Date(p.vence_el) : new Date()
     fechaBase.setDate(fechaBase.getDate() + dias)
     const nuevaFecha = fechaBase.toISOString().split('T')[0]
 
-    await supabase.from('perfiles').update({ vence_el: nuevaFecha, estado_suscripcion: 'activo' }).eq('id', id)
+    await supabase
+      .from('perfiles')
+      .update({ vence_el: nuevaFecha, estado_suscripcion: 'activo' })
+      .eq('id', id)
     alert(`Suscripción extendida ${dias} días`)
     cargarProfesAdmin()
   }
@@ -346,7 +491,9 @@ export default function Home() {
   const publicarAnuncioAdmin = async () => {
     if (!nuevoAnuncioAdmin.trim()) return
     await supabase.from('anuncios_admin').update({ activo: false }).neq('id', 0)
-    await supabase.from('anuncios_admin').insert([{ mensaje: nuevoAnuncioAdmin, activo: true }])
+    await supabase
+      .from('anuncios_admin')
+      .insert([{ mensaje: nuevoAnuncioAdmin, activo: true }])
     setAnuncioActivo(nuevoAnuncioAdmin)
     setNuevoAnuncioAdmin('')
     alert('Anuncio publicado')
@@ -358,7 +505,10 @@ export default function Home() {
       return
     }
     if (!nuevoCursoNombre.trim()) return
-    const { data, error } = await supabase.from('cursos').insert([{ nombre: nuevoCursoNombre, user_id: usuario.id }]).select()
+    const { data, error } = await supabase
+      .from('cursos')
+      .insert([{ nombre: nuevoCursoNombre, user_id: usuario.id }])
+      .select()
     if (!error && data) {
       setCursos([...cursos, data[0]])
       setCursoSeleccionado(data[0].id)
@@ -369,7 +519,7 @@ export default function Home() {
   const eliminarCurso = async (id) => {
     if (confirm('¿Eliminar este curso?')) {
       await supabase.from('cursos').delete().eq('id', id)
-      const restantes = cursos.filter(c => c.id !== id)
+      const restantes = cursos.filter((c) => c.id !== id)
       setCursos(restantes)
       if (restantes.length > 0) setCursoSeleccionado(restantes[0].id)
       else setCursoSeleccionado('')
@@ -382,25 +532,35 @@ export default function Home() {
       return
     }
     if (!nuevoAlumnoApellido.trim() || !nuevoAlumnoNombre.trim()) return
-    const { data, error } = await supabase.from('alumnos').insert([
-      { apellido: nuevoAlumnoApellido, nombre: nuevoAlumnoNombre, curso_id: cursoSeleccionado, user_id: usuario.id }
-    ]).select()
+    const { data, error } = await supabase
+      .from('alumnos')
+      .insert([
+        {
+          apellido: nuevoAlumnoApellido,
+          nombre: nuevoAlumnoNombre,
+          curso_id: cursoSeleccionado,
+          user_id: usuario.id
+        }
+      ])
+      .select()
 
     if (!error && data) {
-      setAlumnos([...alumnos, data[0]])
+      const nuevaLista = [...alumnos, data[0]]
+      setAlumnos(nuevaLista)
       setNuevoAlumnoApellido('')
       setNuevoAlumnoNombre('')
+      await recalcularEstadisticasCurso(cursoSeleccionado, nuevaLista, calificacionesCurso)
     }
   }
 
   const procesarCargaMasiva = async () => {
-    const lineas = textoCargaMasiva.split('\n').filter(l => l.trim() !== '')
+    const lineas = textoCargaMasiva.split('\n').filter((l) => l.trim() !== '')
     if (alumnos.length + lineas.length > 60 && perfil?.rol !== 'admin') {
       alert('Supera el límite de 60 alumnos por curso.')
       return
     }
 
-    const nuevosAlumnos = lineas.map(linea => {
+    const nuevosAlumnos = lineas.map((linea) => {
       let ap = linea.trim()
       let nom = 'Alumno'
       if (linea.includes(',')) {
@@ -412,21 +572,30 @@ export default function Home() {
         ap = partes[0].trim()
         nom = partes.slice(1).join(' ').trim()
       }
-      return { apellido: ap, nombre: nom, curso_id: cursoSeleccionado, user_id: usuario.id }
+      return {
+        apellido: ap,
+        nombre: nom,
+        curso_id: cursoSeleccionado,
+        user_id: usuario.id
+      }
     })
 
     const { data, error } = await supabase.from('alumnos').insert(nuevosAlumnos).select()
     if (!error && data) {
-      setAlumnos([...alumnos, ...data])
+      const nuevaLista = [...alumnos, ...data]
+      setAlumnos(nuevaLista)
       setTextoCargaMasiva('')
       alert(`¡Se agregaron ${data.length} alumnos!`)
+      await recalcularEstadisticasCurso(cursoSeleccionado, nuevaLista, calificacionesCurso)
     }
   }
 
   const eliminarAlumno = async (id) => {
     if (confirm('¿Dar de baja a este alumno?')) {
       await supabase.from('alumnos').delete().eq('id', id)
-      setAlumnos(alumnos.filter(a => a.id !== id))
+      const nuevaLista = alumnos.filter((a) => a.id !== id)
+      setAlumnos(nuevaLista)
+      await recalcularEstadisticasCurso(cursoSeleccionado, nuevaLista, calificacionesCurso)
     }
   }
 
@@ -443,13 +612,20 @@ export default function Home() {
   }
 
   const guardarAsistencias = async () => {
-    const registros = Object.entries(asistencias).map(([alumno_id, estado]) => ({ alumno_id, fecha, estado }))
-    const { error } = await supabase.from('asistencias').upsert(registros, { onConflict: ['alumno_id', 'fecha'] })
+    const registros = Object.entries(asistencias).map(([alumno_id, estado]) => ({
+      alumno_id,
+      fecha,
+      estado
+    }))
+    const { error } = await supabase
+      .from('asistencias')
+      .upsert(registros, { onConflict: ['alumno_id', 'fecha'] })
 
     if (error) {
       alert('Error: ' + error.message)
     } else {
-      alert('¡Asistencias guardadas!')
+      await recalcularEstadisticasCurso(cursoSeleccionado, alumnos, calificacionesCurso)
+      alert('¡Asistencias guardadas! El porcentaje del curso se actualizó al instante.')
       setPestaña('resumen')
     }
   }
@@ -457,68 +633,121 @@ export default function Home() {
   const ejecutarCierreDeClase = async () => {
     let cantPresentes = 0
     let cantAusentes = 0
-    Object.values(asistencias).forEach(est => {
+    Object.values(asistencias).forEach((est) => {
       if (est === 'PRESENTE' || est === 'TARDE') cantPresentes++
       else if (est === 'AUSENTE') cantAusentes++
     })
 
-    const registrosAsis = Object.entries(asistencias).map(([alumno_id, estado]) => ({ alumno_id, fecha, estado }))
-    await supabase.from('asistencias').upsert(registrosAsis, { onConflict: ['alumno_id', 'fecha'] })
+    const registrosAsis = Object.entries(asistencias).map(([alumno_id, estado]) => ({
+      alumno_id,
+      fecha,
+      estado
+    }))
+    await supabase
+      .from('asistencias')
+      .upsert(registrosAsis, { onConflict: ['alumno_id', 'fecha'] })
 
     const { error } = await supabase.from('clases').insert([
-      { curso_id: cursoSeleccionado, fecha, contenido: contenidoClase || 'Clase regular', actividades: actividadesClase, observaciones: obsClase, presentes: cantPresentes, ausentes: cantAusentes, user_id: usuario.id }
+      {
+        curso_id: cursoSeleccionado,
+        fecha,
+        contenido: contenidoClase || 'Clase regular',
+        actividades: actividadesClase,
+        observaciones: obsClase,
+        presentes: cantPresentes,
+        ausentes: cantAusentes,
+        user_id: usuario.id
+      }
     ])
 
     if (error) {
       alert('Error: ' + error.message)
     } else {
-      alert(`¡Registro Guardado en Libro de Tema!\n👥 ${cantPresentes} Presentes/Tarde | ❌ ${cantAusentes} Ausentes`)
+      alert(
+        `¡Registro Guardado en Libro de Tema!\n👥 ${cantPresentes} Presentes/Tarde | ❌ ${cantAusentes} Ausentes`
+      )
       setContenidoClase('')
       setActividadesClase('')
       setObsClase('')
-      await cargarHistorialClasesGuardadas(cursoSeleccionado)
+      await recalcularEstadisticasCurso(cursoSeleccionado, alumnos, calificacionesCurso)
       setPestaña('historialClases')
     }
   }
 
   const actualizarCalificacion = async (alumno_id, nucleo, campo, valor) => {
-    const actual = calificacionesCurso[alumno_id]?.[nucleo] || { alumno_id, nucleo, nota_regular: null, recu_1: null, recu_2: null, nota_trabajos: null, nota_final: null }
-    const actualizado = { ...actual, [campo]: valor === '' ? null : Number(valor) }
+    const actual = calificacionesCurso[alumno_id]?.[nucleo] || {
+      alumno_id,
+      nucleo,
+      nota_regular: null,
+      recu_1: null,
+      recu_2: null,
+      nota_trabajos: null,
+      nota_final: null
+    }
+    const actualizado = {
+      ...actual,
+      [campo]: valor === '' ? null : Number(valor)
+    }
 
-    setCalificacionesCurso(prev => ({ ...prev, [alumno_id]: { ...(prev[alumno_id] || {}), [nucleo]: actualizado } }))
-    await supabase.from('calificaciones').upsert({ alumno_id, nucleo, ...actualizado }, { onConflict: ['alumno_id', 'nucleo'] })
+    const nuevoMapa = {
+      ...calificacionesCurso,
+      [alumno_id]: {
+        ...(calificacionesCurso[alumno_id] || {}),
+        [nucleo]: actualizado
+      }
+    }
+
+    setCalificacionesCurso(nuevoMapa)
+    await supabase
+      .from('calificaciones')
+      .upsert({ alumno_id, nucleo, ...actualizado }, { onConflict: ['alumno_id', 'nucleo'] })
+
+    if (campo === 'nota_final' || campo === 'nota_regular') {
+      await recalcularEstadisticasCurso(cursoSeleccionado, alumnos, nuevoMapa)
+    }
   }
 
   const cambiarConteo = async (alumno_id, delta) => {
     const valorActual = conteos[alumno_id] || 0
     const nuevoValor = Math.max(0, valorActual + delta)
 
-    setConteos(prev => ({ ...prev, [alumno_id]: nuevoValor }))
+    setConteos((prev) => ({ ...prev, [alumno_id]: nuevoValor }))
 
-    await supabase.from('conteo_participaciones').upsert([
-      { alumno_id, fecha, cantidad: nuevoValor }
-    ], { onConflict: ['alumno_id', 'fecha'] })
+    await supabase
+      .from('conteo_participaciones')
+      .upsert([{ alumno_id, fecha, cantidad: nuevoValor }], {
+        onConflict: ['alumno_id', 'fecha']
+      })
   }
 
-  // Función corregida para avanzar de núcleo dinámicamente
   const finalizarNucleoActual = async () => {
-    if (!confirm(`¿Guardar los puntos acumulados para el Núcleo ${nucleoPuntosActivo} y pasar al siguiente?`)) return
+    if (
+      !confirm(
+        `¿Guardar los puntos acumulados para el Núcleo ${nucleoPuntosActivo} y pasar al siguiente?`
+      )
+    )
+      return
 
     const registrosPuntos = Object.entries(conteos).map(([alumno_id, cantidad]) => ({
       alumno_id: alumno_id,
-      nucleo_numero: nucleoPuntosActivo, 
+      nucleo_numero: nucleoPuntosActivo,
       puntos: cantidad,
       fecha: new Date().toISOString()
     }))
 
-    const { error } = await supabase.from('puntos_nucleo').upsert(registrosPuntos, { onConflict: ['alumno_id', 'nucleo_numero'] })
+    const { error } = await supabase
+      .from('puntos_nucleo')
+      .upsert(registrosPuntos, { onConflict: ['alumno_id', 'nucleo_numero'] })
 
     if (error) {
       alert('Error al guardar los puntos: ' + error.message)
     } else {
-      alert(`¡Puntos del Núcleo ${nucleoPuntosActivo} guardados con éxito e impactados en el informe!`)
+      alert(
+        `¡Puntos del Núcleo ${nucleoPuntosActivo} guardados con éxito e impactados en el informe!`
+      )
+      await recalcularEstadisticasCurso(cursoSeleccionado, alumnos, calificacionesCurso)
       if (nucleoPuntosActivo < 6) {
-        setNucleoPuntosActivo(prev => prev + 1)
+        setNucleoPuntosActivo((prev) => prev + 1)
       } else {
         alert('¡Llegaste al Núcleo 6, es el último!')
       }
@@ -531,66 +760,264 @@ export default function Home() {
     }
   }
 
+  // Valores calculados para Informe de Cierre Anual del curso activo
+  const clasesPlanificadasVal = Number(clasesPlanificadasPorCurso[cursoSeleccionado] ?? 100)
+  const clasesDesarrolladasVal = informeCursoStats.clasesDesarrolladas || 0
+  const pctClasesDesarrolladas =
+    clasesPlanificadasVal > 0
+      ? Math.min(100, Math.round((clasesDesarrolladasVal / clasesPlanificadasVal) * 100))
+      : 0
+
+  const nucleosPrevistosVal = Math.max(1, Number(nucleosPrevistosPorCurso[cursoSeleccionado] ?? 6))
+  const nucleosDesarrolladosVal =
+    ajusteNucleosPorCurso[cursoSeleccionado] !== undefined &&
+    ajusteNucleosPorCurso[cursoSeleccionado] !== ''
+      ? Math.max(0, Number(ajusteNucleosPorCurso[cursoSeleccionado]))
+      : informeCursoStats.nucleosDesarrolladosDetectados || 0
+
+  const pctAprendizajesDesarrollados =
+    nucleosPrevistosVal > 0
+      ? Math.min(100, Math.round((nucleosDesarrolladosVal / nucleosPrevistosVal) * 100))
+      : 0
+
+  const observacionesCierreVal = observacionesCierrePorCurso[cursoSeleccionado] || ''
+  const nombreCursoActual =
+    cursos.find((c) => String(c.id) === String(cursoSeleccionado))?.nombre || 'Curso'
+
   if (cargandoSesion) {
-    return <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100vh', backgroundColor: '#0f172a', color: '#ffffff', fontFamily: 'sans-serif' }}><h2>Cargando...</h2></div>
+    return (
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          height: '100vh',
+          backgroundColor: '#0f172a',
+          color: '#ffffff',
+          fontFamily: 'sans-serif'
+        }}
+      >
+        <h2>Cargando...</h2>
+      </div>
+    )
   }
 
   if (!usuario) {
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', backgroundColor: '#0f172a', color: '#ffffff', padding: '20px', fontFamily: 'sans-serif' }}>
-        <img src={logoSrc} alt="Logo" style={{ width: '110px', height: '110px', borderRadius: '50%', objectFit: 'cover', border: '3px solid #3b82f6', marginBottom: '15px' }} />
-        <h1 style={{ fontSize: '24px', fontWeight: 'bold', marginBottom: '5px' }}>PROFESOR FIORI NICOLAS</h1>
-        <p style={{ color: '#94a3b8', fontSize: '13px', marginBottom: '25px' }}>Gestión para Profesores</p>
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          minHeight: '100vh',
+          backgroundColor: '#0f172a',
+          color: '#ffffff',
+          padding: '20px',
+          fontFamily: 'sans-serif'
+        }}
+      >
+        <img
+          src={logoSrc}
+          alt="Logo"
+          style={{
+            width: '110px',
+            height: '110px',
+            borderRadius: '50%',
+            objectFit: 'cover',
+            border: '3px solid #3b82f6',
+            marginBottom: '15px'
+          }}
+        />
+        <h1 style={{ fontSize: '24px', fontWeight: 'bold', marginBottom: '5px' }}>
+          PROFESOR FIORI NICOLAS
+        </h1>
+        <p style={{ color: '#94a3b8', fontSize: '13px', marginBottom: '25px' }}>
+          Gestión para Profesores
+        </p>
 
-        <form onSubmit={handleAuth} style={{ width: '100%', maxWidth: '340px', display: 'flex', flexDirection: 'column', gap: '12px', backgroundColor: '#1e293b', padding: '25px', borderRadius: '12px', border: '1px solid #334155' }}>
+        <form
+          onSubmit={handleAuth}
+          style={{
+            width: '100%',
+            maxWidth: '340px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '12px',
+            backgroundColor: '#1e293b',
+            padding: '25px',
+            borderRadius: '12px',
+            border: '1px solid #334155'
+          }}
+        >
           {modoAuth === 'registro' && (
             <div>
               <label style={{ fontSize: '12px', color: '#cbd5e1' }}>Nombre y Apellido</label>
-              <input type="text" required value={nombreInput} onChange={(e) => setNombreInput(e.target.value)} placeholder="Ej: Nicolás Fiori" style={{ width: '100%', padding: '10px', borderRadius: '6px', backgroundColor: '#0f172a', color: '#fff', border: '1px solid #334155', marginTop: '4px' }} />
+              <input
+                type="text"
+                required
+                value={nombreInput}
+                onChange={(e) => setNombreInput(e.target.value)}
+                placeholder="Ej: Nicolás Fiori"
+                style={{
+                  width: '100%',
+                  padding: '10px',
+                  borderRadius: '6px',
+                  backgroundColor: '#0f172a',
+                  color: '#fff',
+                  border: '1px solid #334155',
+                  marginTop: '4px'
+                }}
+              />
             </div>
           )}
           <div>
             <label style={{ fontSize: '12px', color: '#cbd5e1' }}>Correo Electrónico</label>
-            <input type="email" required value={emailInput} onChange={(e) => setEmailInput(e.target.value)} placeholder="profe@ejemplo.com" style={{ width: '100%', padding: '10px', borderRadius: '6px', backgroundColor: '#0f172a', color: '#fff', border: '1px solid #334155', marginTop: '4px' }} />
+            <input
+              type="email"
+              required
+              value={emailInput}
+              onChange={(e) => setEmailInput(e.target.value)}
+              placeholder="profe@ejemplo.com"
+              style={{
+                width: '100%',
+                padding: '10px',
+                borderRadius: '6px',
+                backgroundColor: '#0f172a',
+                color: '#fff',
+                border: '1px solid #334155',
+                marginTop: '4px'
+              }}
+            />
           </div>
           <div>
             <label style={{ fontSize: '12px', color: '#cbd5e1' }}>Contraseña</label>
-            <input type="password" required value={passInput} onChange={(e) => setPassInput(e.target.value)} placeholder="••••••••" style={{ width: '100%', padding: '10px', borderRadius: '6px', backgroundColor: '#0f172a', color: '#fff', border: '1px solid #334155', marginTop: '4px' }} />
+            <input
+              type="password"
+              required
+              value={passInput}
+              onChange={(e) => setPassInput(e.target.value)}
+              placeholder="••••••••"
+              style={{
+                width: '100%',
+                padding: '10px',
+                borderRadius: '6px',
+                backgroundColor: '#0f172a',
+                color: '#fff',
+                border: '1px solid #334155',
+                marginTop: '4px'
+              }}
+            />
           </div>
 
-          <button type="submit" style={{ padding: '12px', borderRadius: '8px', backgroundColor: '#2563eb', color: '#fff', fontWeight: 'bold', border: 'none', cursor: 'pointer', marginTop: '10px' }}>
+          <button
+            type="submit"
+            style={{
+              padding: '12px',
+              borderRadius: '8px',
+              backgroundColor: '#2563eb',
+              color: '#fff',
+              fontWeight: 'bold',
+              border: 'none',
+              cursor: 'pointer',
+              marginTop: '10px'
+            }}
+          >
             {modoAuth === 'login' ? 'Iniciar Sesión' : 'Crear Cuenta'}
           </button>
 
-          <p onClick={() => setModoAuth(modoAuth === 'login' ? 'registro' : 'login')} style={{ fontSize: '13px', color: '#60a5fa', textAlign: 'center', cursor: 'pointer', marginTop: '10px', textDecoration: 'underline' }}>
-            {modoAuth === 'login' ? '¿No tenés cuenta? Registrate acá' : '¿Ya tenés cuenta? Iniciá sesión'}
+          <p
+            onClick={() => setModoAuth(modoAuth === 'login' ? 'registro' : 'login')}
+            style={{
+              fontSize: '13px',
+              color: '#60a5fa',
+              textAlign: 'center',
+              cursor: 'pointer',
+              marginTop: '10px',
+              textDecoration: 'underline'
+            }}
+          >
+            {modoAuth === 'login'
+              ? '¿No tenés cuenta? Registrate acá'
+              : '¿Ya tenés cuenta? Iniciá sesión'}
           </p>
         </form>
       </div>
     )
   }
 
-  const diasRestantes = perfil?.vence_el ? Math.ceil((new Date(perfil.vence_el) - new Date()) / (1000 * 60 * 60 * 24)) : 30
+  const diasRestantes = perfil?.vence_el
+    ? Math.ceil((new Date(perfil.vence_el) - new Date()) / (1000 * 60 * 60 * 24))
+    : 30
   const suscripcionVencida = diasRestantes <= 0 && perfil?.rol !== 'admin'
 
   if (suscripcionVencida) {
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', backgroundColor: '#0f172a', color: '#ffffff', padding: '20px', textAlign: 'center', fontFamily: 'sans-serif' }}>
-        <h2 style={{ color: '#fca5a5', fontSize: '24px', marginBottom: '10px' }}>⚠️ Suscripción Vencida</h2>
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          minHeight: '100vh',
+          backgroundColor: '#0f172a',
+          color: '#ffffff',
+          padding: '20px',
+          textAlign: 'center',
+          fontFamily: 'sans-serif'
+        }}
+      >
+        <h2 style={{ color: '#fca5a5', fontSize: '24px', marginBottom: '10px' }}>
+          ⚠️ Suscripción Vencida
+        </h2>
         <p style={{ color: '#cbd5e1', maxWidth: '400px', marginBottom: '20px' }}>
-          Hola <strong>{perfil?.nombre_completo}</strong>. Tu suscripción ha caducado. Envía tu comprobante de pago para renovar el servicio.
+          Hola <strong>{perfil?.nombre_completo}</strong>. Tu suscripción ha caducado. Envía tu
+          comprobante de pago para renovar el servicio.
         </p>
-        <a href={`https://wa.me/${MI_WHATSAPP}?text=Hola%20Profe,%20te%20envío%20el%20comprobante%20de%20pago.`} target="_blank" rel="noreferrer" style={{ padding: '14px 24px', backgroundColor: '#16a34a', color: '#fff', fontWeight: 'bold', borderRadius: '8px', textDecoration: 'none', fontSize: '16px' }}>
+        <a
+          href={`https://wa.me/${MI_WHATSAPP}?text=Hola%20Profe,%20te%20envío%20el%20comprobante%20de%20pago.`}
+          target="_blank"
+          rel="noreferrer"
+          style={{
+            padding: '14px 24px',
+            backgroundColor: '#16a34a',
+            color: '#fff',
+            fontWeight: 'bold',
+            borderRadius: '8px',
+            textDecoration: 'none',
+            fontSize: '16px'
+          }}
+        >
           📱 Enviar Comprobante por WhatsApp
         </a>
-        <button onClick={cerrarSesion} style={{ marginTop: '20px', background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer' }}>Cerrar Sesión</button>
+        <button
+          onClick={cerrarSesion}
+          style={{
+            marginTop: '20px',
+            background: 'none',
+            border: 'none',
+            color: '#94a3b8',
+            cursor: 'pointer'
+          }}
+        >
+          Cerrar Sesión
+        </button>
       </div>
     )
   }
 
   return (
-    <div style={{ padding: '20px', fontFamily: 'sans-serif', maxWidth: '850px', margin: 'auto', backgroundColor: '#0f172a', color: '#ffffff', minHeight: '100vh' }}>
-      
+    <div
+      style={{
+        padding: '20px',
+        fontFamily: 'sans-serif',
+        maxWidth: '850px',
+        margin: 'auto',
+        backgroundColor: '#0f172a',
+        color: '#ffffff',
+        minHeight: '100vh'
+      }}
+    >
       <style jsx global>{`
         @media print {
           body {
@@ -601,59 +1028,230 @@ export default function Home() {
             page-break-after: always !important;
             break-after: page !important;
           }
+          .no-print {
+            display: none !important;
+          }
         }
       `}</style>
 
       {anuncioActivo && (
-        <div style={{ backgroundColor: '#1e3a8a', color: '#93c5fd', padding: '10px 15px', borderRadius: '8px', marginBottom: '15px', fontSize: '13px', border: '1px solid #3b82f6' }}>
+        <div
+          style={{
+            backgroundColor: '#1e3a8a',
+            color: '#93c5fd',
+            padding: '10px 15px',
+            borderRadius: '8px',
+            marginBottom: '15px',
+            fontSize: '13px',
+            border: '1px solid #3b82f6'
+          }}
+        >
           📢 <strong>Aviso:</strong> {anuncioActivo}
         </div>
       )}
 
       {diasRestantes <= 5 && perfil?.rol !== 'admin' && (
-        <div style={{ backgroundColor: '#854d0e', color: '#fef08a', padding: '10px 15px', borderRadius: '8px', marginBottom: '15px', fontSize: '13px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div
+          style={{
+            backgroundColor: '#854d0e',
+            color: '#fef08a',
+            padding: '10px 15px',
+            borderRadius: '8px',
+            marginBottom: '15px',
+            fontSize: '13px',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center'
+          }}
+        >
           <span>⏰ Tu suscripción vence en {diasRestantes} días.</span>
-          <a href={`https://wa.me/${MI_WHATSAPP}?text=Hola,%20quiero%20renovar%20mi%20suscripción.`} target="_blank" rel="noreferrer" style={{ padding: '4px 10px', backgroundColor: '#16a34a', color: '#fff', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold', textDecoration: 'none' }}>Renovar WhatsApp</a>
+          <a
+            href={`https://wa.me/${MI_WHATSAPP}?text=Hola,%20quiero%20renovar%20mi%20suscripción.`}
+            target="_blank"
+            rel="noreferrer"
+            style={{
+              padding: '4px 10px',
+              backgroundColor: '#16a34a',
+              color: '#fff',
+              borderRadius: '6px',
+              fontSize: '11px',
+              fontWeight: 'bold',
+              textDecoration: 'none'
+            }}
+          >
+            Renovar WhatsApp
+          </a>
         </div>
       )}
 
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '20px', borderBottom: '2px solid #2563eb', paddingBottom: '12px', position: 'relative' }}>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          marginBottom: '20px',
+          borderBottom: '2px solid #2563eb',
+          paddingBottom: '12px',
+          position: 'relative'
+        }}
+      >
         <div>
-          <h1 style={{ color: '#ffffff', fontWeight: 'bold', fontSize: '16px', margin: 0 }}>PROFESOR FIORI NICOLAS</h1>
-          <span style={{ color: '#94a3b8', fontSize: '12px' }}>{usuario.email} {perfil?.rol === 'admin' && '👑 (ADMIN)'}</span>
+          <h1 style={{ color: '#ffffff', fontWeight: 'bold', fontSize: '16px', margin: 0 }}>
+            PROFESOR FIORI NICOLAS
+          </h1>
+          <span style={{ color: '#94a3b8', fontSize: '12px' }}>
+            {usuario.email} {perfil?.rol === 'admin' && '👑 (ADMIN)'}
+          </span>
         </div>
-        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-          
-          <button onClick={() => setMostrarAlertas(!mostrarAlertas)} style={{ position: 'relative', padding: '6px 12px', backgroundColor: '#1e293b', border: '1px solid #3b82f6', borderRadius: '6px', color: '#fff', fontSize: '16px', cursor: 'pointer' }}>
+        <div className="no-print" style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+          <button
+            onClick={() => setMostrarAlertas(!mostrarAlertas)}
+            style={{
+              position: 'relative',
+              padding: '6px 12px',
+              backgroundColor: '#1e293b',
+              border: '1px solid #3b82f6',
+              borderRadius: '6px',
+              color: '#fff',
+              fontSize: '16px',
+              cursor: 'pointer'
+            }}
+          >
             🔔
             {eventosPendientes.length > 0 && (
-              <span style={{ position: 'absolute', top: '-5px', right: '-5px', backgroundColor: '#dc2626', color: '#fff', fontSize: '10px', fontWeight: 'bold', width: '18px', height: '18px', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <span
+                style={{
+                  position: 'absolute',
+                  top: '-5px',
+                  right: '-5px',
+                  backgroundColor: '#dc2626',
+                  color: '#fff',
+                  fontSize: '10px',
+                  fontWeight: 'bold',
+                  width: '18px',
+                  height: '18px',
+                  borderRadius: '50%',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center'
+                }}
+              >
                 {eventosPendientes.length}
               </span>
             )}
           </button>
 
-          <a href={`https://wa.me/${MI_WHATSAPP}?text=Hola,%20necesito%20soporte%20con%20la%20app.`} target="_blank" rel="noreferrer" style={{ padding: '6px 10px', backgroundColor: '#16a34a', color: '#fff', borderRadius: '6px', fontSize: '11px', fontWeight: 'bold', textDecoration: 'none' }}>💬 Soporte</a>
-          <button onClick={cerrarSesion} style={{ padding: '6px 12px', backgroundColor: '#334155', color: '#fca5a5', border: '1px solid #dc2626', borderRadius: '6px', fontSize: '12px', fontWeight: 'bold', cursor: 'pointer' }}>Salir</button>
+          <a
+            href={`https://wa.me/${MI_WHATSAPP}?text=Hola,%20necesito%20soporte%20con%20la%20app.`}
+            target="_blank"
+            rel="noreferrer"
+            style={{
+              padding: '6px 10px',
+              backgroundColor: '#16a34a',
+              color: '#fff',
+              borderRadius: '6px',
+              fontSize: '11px',
+              fontWeight: 'bold',
+              textDecoration: 'none'
+            }}
+          >
+            💬 Soporte
+          </a>
+          <button
+            onClick={cerrarSesion}
+            style={{
+              padding: '6px 12px',
+              backgroundColor: '#334155',
+              color: '#fca5a5',
+              border: '1px solid #dc2626',
+              borderRadius: '6px',
+              fontSize: '12px',
+              fontWeight: 'bold',
+              cursor: 'pointer'
+            }}
+          >
+            Salir
+          </button>
         </div>
 
         {mostrarAlertas && (
-          <div style={{ position: 'absolute', top: '55px', right: 0, width: '310px', backgroundColor: '#1e293b', border: '1px solid #3b82f6', borderRadius: '8px', padding: '15px', zIndex: 10, boxShadow: '0 4px 12px rgba(0,0,0,0.5)' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', borderBottom: '1px solid #334155', paddingBottom: '6px' }}>
-              <span style={{ fontWeight: 'bold', color: '#60a5fa', fontSize: '13px' }}>🔔 Eventos y Evaluaciones</span>
-              <span onClick={() => setMostrarAlertas(false)} style={{ cursor: 'pointer', color: '#94a3b8', fontSize: '12px' }}>✖</span>
+          <div
+            style={{
+              position: 'absolute',
+              top: '55px',
+              right: 0,
+              width: '310px',
+              backgroundColor: '#1e293b',
+              border: '1px solid #3b82f6',
+              borderRadius: '8px',
+              padding: '15px',
+              zIndex: 10,
+              boxShadow: '0 4px 12px rgba(0,0,0,0.5)'
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                marginBottom: '10px',
+                borderBottom: '1px solid #334155',
+                paddingBottom: '6px'
+              }}
+            >
+              <span style={{ fontWeight: 'bold', color: '#60a5fa', fontSize: '13px' }}>
+                🔔 Eventos y Evaluaciones
+              </span>
+              <span
+                onClick={() => setMostrarAlertas(false)}
+                style={{ cursor: 'pointer', color: '#94a3b8', fontSize: '12px' }}
+              >
+                ✖
+              </span>
             </div>
             {eventosPendientes.length === 0 ? (
-              <p style={{ fontSize: '12px', color: '#94a3b8', margin: 0 }}>No hay fechas próximas agendadas.</p>
+              <p style={{ fontSize: '12px', color: '#94a3b8', margin: 0 }}>
+                No hay fechas próximas agendadas.
+              </p>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '250px', overflowY: 'auto' }}>
-                {eventosPendientes.map(ev => (
-                  <div key={ev.id} style={{ backgroundColor: '#0f172a', padding: '8px 10px', borderRadius: '6px', borderLeft: '3px solid #eab308' }}>
-                    <div style={{ fontSize: '11px', fontWeight: 'bold', color: '#60a5fa' }}>[{ev.tipo || 'Evaluación'}]</div>
-                    <div style={{ fontSize: '12px', fontWeight: 'bold', color: '#fff' }}>{ev.titulo}</div>
-                    <div style={{ fontSize: '11px', color: '#cbd5e1', marginTop: '2px', display: 'flex', justifyContent: 'space-between' }}>
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '8px',
+                  maxHeight: '250px',
+                  overflowY: 'auto'
+                }}
+              >
+                {eventosPendientes.map((ev) => (
+                  <div
+                    key={ev.id}
+                    style={{
+                      backgroundColor: '#0f172a',
+                      padding: '8px 10px',
+                      borderRadius: '6px',
+                      borderLeft: '3px solid #eab308'
+                    }}
+                  >
+                    <div style={{ fontSize: '11px', fontWeight: 'bold', color: '#60a5fa' }}>
+                      [{ev.tipo || 'Evaluación'}]
+                    </div>
+                    <div style={{ fontSize: '12px', fontWeight: 'bold', color: '#fff' }}>
+                      {ev.titulo}
+                    </div>
+                    <div
+                      style={{
+                        fontSize: '11px',
+                        color: '#cbd5e1',
+                        marginTop: '2px',
+                        display: 'flex',
+                        justifyContent: 'space-between'
+                      }}
+                    >
                       <span>🏫 {ev.cursos?.nombre || 'Curso'}</span>
-                      <span style={{ color: '#fde047', fontWeight: 'bold' }}>{calcularDiasFaltantes(ev.fecha)}</span>
+                      <span style={{ color: '#fde047', fontWeight: 'bold' }}>
+                        {calcularDiasFaltantes(ev.fecha)}
+                      </span>
                     </div>
                   </div>
                 ))}
@@ -663,33 +1261,254 @@ export default function Home() {
         )}
       </div>
 
-      <div style={{ display: 'flex', gap: '10px', marginBottom: '20px', justifyContent: 'center', flexWrap: 'wrap' }}>
-        <select value={cursoSeleccionado} onChange={(e) => setCursoSeleccionado(e.target.value)} style={{ padding: '12px', borderRadius: '8px', fontSize: '15px', backgroundColor: '#1e293b', color: '#ffffff', border: '1px solid #3b82f6', flex: '1', minWidth: '180px' }}>
-          {cursos.length === 0 ? <option value="">Sin cursos</option> : cursos.map((c) => (<option key={c.id} value={c.id}>{c.nombre}</option>))}
+      <div
+        className="no-print"
+        style={{
+          display: 'flex',
+          gap: '10px',
+          marginBottom: '20px',
+          justifyContent: 'center',
+          flexWrap: 'wrap'
+        }}
+      >
+        <select
+          value={cursoSeleccionado}
+          onChange={(e) => setCursoSeleccionado(e.target.value)}
+          style={{
+            padding: '12px',
+            borderRadius: '8px',
+            fontSize: '15px',
+            backgroundColor: '#1e293b',
+            color: '#ffffff',
+            border: '1px solid #3b82f6',
+            flex: '1',
+            minWidth: '180px'
+          }}
+        >
+          {cursos.length === 0 ? (
+            <option value="">Sin cursos</option>
+          ) : (
+            cursos.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.nombre}
+              </option>
+            ))
+          )}
         </select>
-        <input type="date" value={fecha} onChange={(e) => setFecha(e.target.value)} style={{ padding: '12px', borderRadius: '8px', fontSize: '15px', backgroundColor: '#1e293b', color: '#ffffff', border: '1px solid #3b82f6' }} />
+        <input
+          type="date"
+          value={fecha}
+          onChange={(e) => setFecha(e.target.value)}
+          style={{
+            padding: '12px',
+            borderRadius: '8px',
+            fontSize: '15px',
+            backgroundColor: '#1e293b',
+            color: '#ffffff',
+            border: '1px solid #3b82f6'
+          }}
+        />
       </div>
 
-      <div style={{ display: 'flex', gap: '5px', marginBottom: '20px', justifyContent: 'center', flexWrap: 'wrap' }}>
-        <button onClick={() => setPestaña('asistencia')} style={{ padding: '8px 5px', borderRadius: '6px', backgroundColor: pestaña === 'asistencia' ? '#2563eb' : '#1e293b', color: '#fff', border: '1px solid #334155', fontWeight: 'bold', fontSize: '10px', flex: 1 }}>Tomar</button>
-        <button onClick={() => setPestaña('resumen')} style={{ padding: '8px 5px', borderRadius: '6px', backgroundColor: pestaña === 'resumen' ? '#2563eb' : '#1e293b', color: '#fff', border: '1px solid #334155', fontWeight: 'bold', fontSize: '10px', flex: 1 }}>Ver Asis</button>
-        <button onClick={() => setPestaña('participacion')} style={{ padding: '8px 5px', borderRadius: '6px', backgroundColor: pestaña === 'participacion' ? '#2563eb' : '#1e293b', color: '#fff', border: '1px solid #334155', fontWeight: 'bold', fontSize: '10px', flex: 1 }}>Puntos</button>
-        <button onClick={() => setPestaña('cierreClase')} style={{ padding: '8px 5px', borderRadius: '6px', backgroundColor: pestaña === 'cierreClase' ? '#2563eb' : '#1e293b', color: '#fff', border: '1px solid #334155', fontWeight: 'bold', fontSize: '10px', flex: 1 }}>⚡ Libro de Tema</button>
-        <button onClick={() => setPestaña('historialClases')} style={{ padding: '8px 5px', borderRadius: '6px', backgroundColor: pestaña === 'historialClases' ? '#2563eb' : '#1e293b', color: '#fff', border: '1px solid #334155', fontWeight: 'bold', fontSize: '10px', flex: 1 }}>📖 Historial</button>
-        <button onClick={() => setPestaña('agendar')} style={{ padding: '8px 5px', borderRadius: '6px', backgroundColor: pestaña === 'agendar' ? '#2563eb' : '#1e293b', color: '#fff', border: '1px solid #334155', fontWeight: 'bold', fontSize: '10px', flex: 1 }}>📅 Agendar</button>
-        <button onClick={() => setPestaña('ausDoc')} style={{ padding: '8px 5px', borderRadius: '6px', backgroundColor: pestaña === 'ausDoc' ? '#2563eb' : '#1e293b', color: '#fff', border: '1px solid #334155', fontWeight: 'bold', fontSize: '10px', flex: 1 }}>📖 Aus Doc</button>
-        <button onClick={() => setPestaña('calificaciones')} style={{ padding: '8px 5px', borderRadius: '6px', backgroundColor: pestaña === 'calificaciones' ? '#2563eb' : '#1e293b', color: '#fff', border: '1px solid #334155', fontWeight: 'bold', fontSize: '10px', flex: 1 }}>Notas</button>
-        <button onClick={() => setPestaña('informeAlumno')} style={{ padding: '8px 5px', borderRadius: '6px', backgroundColor: pestaña === 'informeAlumno' ? '#2563eb' : '#1e293b', color: '#fff', border: '1px solid #334155', fontWeight: 'bold', fontSize: '10px', flex: 1 }}>👤 Alumno</button>
-        <button onClick={() => setPestaña('informeCurso')} style={{ padding: '8px 5px', borderRadius: '6px', backgroundColor: pestaña === 'informeCurso' ? '#2563eb' : '#1e293b', color: '#fff', border: '1px solid #334155', fontWeight: 'bold', fontSize: '10px', flex: 1 }}>📊 Curso</button>
-        <button onClick={() => setPestaña('gestion')} style={{ padding: '8px 5px', borderRadius: '6px', backgroundColor: pestaña === 'gestion' ? '#2563eb' : '#1e293b', color: '#fff', border: '1px solid #334155', fontWeight: 'bold', fontSize: '10px', flex: 1 }}>⚙️ Cursos</button>
+      <div
+        className="no-print"
+        style={{
+          display: 'flex',
+          gap: '5px',
+          marginBottom: '20px',
+          justifyContent: 'center',
+          flexWrap: 'wrap'
+        }}
+      >
+        <button
+          onClick={() => setPestaña('asistencia')}
+          style={{
+            padding: '8px 5px',
+            borderRadius: '6px',
+            backgroundColor: pestaña === 'asistencia' ? '#2563eb' : '#1e293b',
+            color: '#fff',
+            border: '1px solid #334155',
+            fontWeight: 'bold',
+            fontSize: '10px',
+            flex: 1
+          }}
+        >
+          Tomar
+        </button>
+        <button
+          onClick={() => setPestaña('resumen')}
+          style={{
+            padding: '8px 5px',
+            borderRadius: '6px',
+            backgroundColor: pestaña === 'resumen' ? '#2563eb' : '#1e293b',
+            color: '#fff',
+            border: '1px solid #334155',
+            fontWeight: 'bold',
+            fontSize: '10px',
+            flex: 1
+          }}
+        >
+          Ver Asis
+        </button>
+        <button
+          onClick={() => setPestaña('participacion')}
+          style={{
+            padding: '8px 5px',
+            borderRadius: '6px',
+            backgroundColor: pestaña === 'participacion' ? '#2563eb' : '#1e293b',
+            color: '#fff',
+            border: '1px solid #334155',
+            fontWeight: 'bold',
+            fontSize: '10px',
+            flex: 1
+          }}
+        >
+          Puntos
+        </button>
+        <button
+          onClick={() => setPestaña('cierreClase')}
+          style={{
+            padding: '8px 5px',
+            borderRadius: '6px',
+            backgroundColor: pestaña === 'cierreClase' ? '#2563eb' : '#1e293b',
+            color: '#fff',
+            border: '1px solid #334155',
+            fontWeight: 'bold',
+            fontSize: '10px',
+            flex: 1
+          }}
+        >
+          ⚡ Libro de Tema
+        </button>
+        <button
+          onClick={() => setPestaña('historialClases')}
+          style={{
+            padding: '8px 5px',
+            borderRadius: '6px',
+            backgroundColor: pestaña === 'historialClases' ? '#2563eb' : '#1e293b',
+            color: '#fff',
+            border: '1px solid #334155',
+            fontWeight: 'bold',
+            fontSize: '10px',
+            flex: 1
+          }}
+        >
+          📖 Historial
+        </button>
+        <button
+          onClick={() => setPestaña('agendar')}
+          style={{
+            padding: '8px 5px',
+            borderRadius: '6px',
+            backgroundColor: pestaña === 'agendar' ? '#2563eb' : '#1e293b',
+            color: '#fff',
+            border: '1px solid #334155',
+            fontWeight: 'bold',
+            fontSize: '10px',
+            flex: 1
+          }}
+        >
+          📅 Agendar
+        </button>
+        <button
+          onClick={() => setPestaña('ausDoc')}
+          style={{
+            padding: '8px 5px',
+            borderRadius: '6px',
+            backgroundColor: pestaña === 'ausDoc' ? '#2563eb' : '#1e293b',
+            color: '#fff',
+            border: '1px solid #334155',
+            fontWeight: 'bold',
+            fontSize: '10px',
+            flex: 1
+          }}
+        >
+          📖 Aus Doc
+        </button>
+        <button
+          onClick={() => setPestaña('calificaciones')}
+          style={{
+            padding: '8px 5px',
+            borderRadius: '6px',
+            backgroundColor: pestaña === 'calificaciones' ? '#2563eb' : '#1e293b',
+            color: '#fff',
+            border: '1px solid #334155',
+            fontWeight: 'bold',
+            fontSize: '10px',
+            flex: 1
+          }}
+        >
+          Notas
+        </button>
+        <button
+          onClick={() => setPestaña('informeAlumno')}
+          style={{
+            padding: '8px 5px',
+            borderRadius: '6px',
+            backgroundColor: pestaña === 'informeAlumno' ? '#2563eb' : '#1e293b',
+            color: '#fff',
+            border: '1px solid #334155',
+            fontWeight: 'bold',
+            fontSize: '10px',
+            flex: 1
+          }}
+        >
+          👤 Alumno
+        </button>
+        <button
+          onClick={() => setPestaña('informeCurso')}
+          style={{
+            padding: '8px 5px',
+            borderRadius: '6px',
+            backgroundColor: pestaña === 'informeCurso' ? '#2563eb' : '#1e293b',
+            color: '#fff',
+            border: '1px solid #334155',
+            fontWeight: 'bold',
+            fontSize: '10px',
+            flex: 1
+          }}
+        >
+          📊 Curso
+        </button>
+        <button
+          onClick={() => setPestaña('gestion')}
+          style={{
+            padding: '8px 5px',
+            borderRadius: '6px',
+            backgroundColor: pestaña === 'gestion' ? '#2563eb' : '#1e293b',
+            color: '#fff',
+            border: '1px solid #334155',
+            fontWeight: 'bold',
+            fontSize: '10px',
+            flex: 1
+          }}
+        >
+          ⚙️ Cursos
+        </button>
         {perfil?.rol === 'admin' && (
-          <button onClick={() => setPestaña('adminPanel')} style={{ padding: '8px 5px', borderRadius: '6px', backgroundColor: pestaña === 'adminPanel' ? '#16a34a' : '#1e293b', color: '#fff', border: '1px solid #334155', fontWeight: 'bold', fontSize: '10px', flex: 1 }}>👑 Admin</button>
+          <button
+            onClick={() => setPestaña('adminPanel')}
+            style={{
+              padding: '8px 5px',
+              borderRadius: '6px',
+              backgroundColor: pestaña === 'adminPanel' ? '#16a34a' : '#1e293b',
+              color: '#fff',
+              border: '1px solid #334155',
+              fontWeight: 'bold',
+              fontSize: '10px',
+              flex: 1
+            }}
+          >
+            👑 Admin
+          </button>
         )}
       </div>
 
       {pestaña === 'asistencia' && (
         <div>
-          <h3 style={{ color: '#93c5fd', marginBottom: '10px' }}>Tomar Asistencia ({alumnos.length} Alumnos) - {fecha}</h3>
+          <h3 style={{ color: '#93c5fd', marginBottom: '10px' }}>
+            Tomar Asistencia ({alumnos.length} Alumnos) - {fecha}
+          </h3>
           <ul style={{ listStyle: 'none', padding: 0 }}>
             {alumnos.map((a) => {
               const estadoActual = asistencias[a.id] || 'PRESENTE'
@@ -698,67 +1517,190 @@ export default function Home() {
               else if (estadoActual === 'AUSENTE') colorFondo = '#dc2626'
 
               return (
-                <li key={a.id} style={{ padding: '14px', marginBottom: '8px', backgroundColor: '#1e293b', borderRadius: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', border: '1px solid #334155' }}>
-                  <span style={{ fontWeight: '500' }}>{a.apellido}, {a.nombre}</span>
-                  <button onClick={() => toggleEstado(a.id)} style={{ padding: '8px 16px', borderRadius: '6px', backgroundColor: colorFondo, color: '#ffffff', border: 'none', fontWeight: 'bold', cursor: 'pointer', minWidth: '100px' }}>
+                <li
+                  key={a.id}
+                  style={{
+                    padding: '14px',
+                    marginBottom: '8px',
+                    backgroundColor: '#1e293b',
+                    borderRadius: '8px',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    border: '1px solid #334155'
+                  }}
+                >
+                  <span style={{ fontWeight: '500' }}>
+                    {a.apellido}, {a.nombre}
+                  </span>
+                  <button
+                    onClick={() => toggleEstado(a.id)}
+                    style={{
+                      padding: '8px 16px',
+                      borderRadius: '6px',
+                      backgroundColor: colorFondo,
+                      color: '#ffffff',
+                      border: 'none',
+                      fontWeight: 'bold',
+                      cursor: 'pointer',
+                      minWidth: '100px'
+                    }}
+                  >
                     {estadoActual}
                   </button>
                 </li>
               )
             })}
           </ul>
-          <button onClick={guardarAsistencias} style={{ width: '100%', padding: '16px', marginTop: '20px', backgroundColor: '#2563eb', color: '#ffffff', border: 'none', borderRadius: '8px', fontSize: '18px', fontWeight: 'bold', cursor: 'pointer' }}>
+          <button
+            onClick={guardarAsistencias}
+            style={{
+              width: '100%',
+              padding: '16px',
+              marginTop: '20px',
+              backgroundColor: '#2563eb',
+              color: '#ffffff',
+              border: 'none',
+              borderRadius: '8px',
+              fontSize: '18px',
+              fontWeight: 'bold',
+              cursor: 'pointer'
+            }}
+          >
             Guardar Lista del Día
           </button>
         </div>
       )}
 
       {pestaña === 'resumen' && (
-        <div style={{ backgroundColor: '#1e293b', padding: '15px', borderRadius: '10px', border: '1px solid #334155' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '15px', flexWrap: 'wrap', gap: '10px' }}>
+        <div
+          style={{
+            backgroundColor: '#1e293b',
+            padding: '15px',
+            borderRadius: '10px',
+            border: '1px solid #334155'
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              marginBottom: '15px',
+              flexWrap: 'wrap',
+              gap: '10px'
+            }}
+          >
             <h3 style={{ color: '#60a5fa', margin: 0 }}>📋 Planilla Mensual de Asistencia</h3>
-            
+
             <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-              <input 
-                type="month" 
-                value={mesSeleccionado} 
-                onChange={(e) => setMesSeleccionado(e.target.value)} 
-                style={{ padding: '6px 10px', borderRadius: '6px', backgroundColor: '#0f172a', color: '#fff', border: '1px solid #3b82f6', fontSize: '13px' }} 
+              <input
+                type="month"
+                value={mesSeleccionado}
+                onChange={(e) => setMesSeleccionado(e.target.value)}
+                style={{
+                  padding: '6px 10px',
+                  borderRadius: '6px',
+                  backgroundColor: '#0f172a',
+                  color: '#fff',
+                  border: '1px solid #3b82f6',
+                  fontSize: '13px'
+                }}
               />
-              <button onClick={exportarPDF} style={{ padding: '8px 12px', backgroundColor: '#2563eb', color: '#fff', border: 'none', borderRadius: '6px', fontSize: '12px', fontWeight: 'bold', cursor: 'pointer' }}>📥 Descargar PDF / Imprimir</button>
+              <button
+                onClick={exportarPDF}
+                style={{
+                  padding: '8px 12px',
+                  backgroundColor: '#2563eb',
+                  color: '#fff',
+                  border: 'none',
+                  borderRadius: '6px',
+                  fontSize: '12px',
+                  fontWeight: 'bold',
+                  cursor: 'pointer'
+                }}
+              >
+                📥 Descargar PDF / Imprimir
+              </button>
             </div>
           </div>
 
           {alumnos.length === 0 ? (
             <p style={{ color: '#94a3b8' }}>No hay alumnos en este curso.</p>
           ) : fechasMatriz.length === 0 ? (
-            <p style={{ color: '#94a3b8' }}>No hay asistencias registradas para el mes seleccionado ({mesSeleccionado}).</p>
+            <p style={{ color: '#94a3b8' }}>
+              No hay asistencias registradas para el mes seleccionado ({mesSeleccionado}).
+            </p>
           ) : (
             <div>
               {(() => {
-                const filasPorPagina = 18;
-                const gruposAlumnos = [];
+                const filasPorPagina = 18
+                const gruposAlumnos = []
                 for (let i = 0; i < alumnos.length; i += filasPorPagina) {
-                  gruposAlumnos.push(alumnos.slice(i, i + filasPorPagina));
+                  gruposAlumnos.push(alumnos.slice(i, i + filasPorPagina))
                 }
 
                 return gruposAlumnos.map((grupoAlumnos, grupoIdx) => (
-                  <div key={grupoIdx} className={grupoIdx < gruposAlumnos.length - 1 ? 'page-break' : ''} style={{ marginBottom: '30px' }}>
+                  <div
+                    key={grupoIdx}
+                    className={grupoIdx < gruposAlumnos.length - 1 ? 'page-break' : ''}
+                    style={{ marginBottom: '30px' }}
+                  >
                     {grupoIdx > 0 && (
-                      <div style={{ fontSize: '13px', color: '#60a5fa', marginBottom: '10px', fontWeight: 'bold' }}>
-                        📋 Continuación Planilla de Asistencia - Mes: {mesSeleccionado} (Pág. {grupoIdx + 1})
+                      <div
+                        style={{
+                          fontSize: '13px',
+                          color: '#60a5fa',
+                          marginBottom: '10px',
+                          fontWeight: 'bold'
+                        }}
+                      >
+                        📋 Continuación Planilla de Asistencia - Mes: {mesSeleccionado} (Pág.{' '}
+                        {grupoIdx + 1})
                       </div>
                     )}
                     <div style={{ overflowX: 'auto', maxWidth: '100%' }}>
-                      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', color: '#fff', backgroundColor: '#0f172a' }}>
+                      <table
+                        style={{
+                          width: '100%',
+                          borderCollapse: 'collapse',
+                          fontSize: '12px',
+                          color: '#fff',
+                          backgroundColor: '#0f172a'
+                        }}
+                      >
                         <thead>
-                          <tr style={{ backgroundColor: '#1e293b', borderBottom: '2px solid #3b82f6' }}>
-                            <th style={{ padding: '8px', textAlign: 'left', borderRight: '1px solid #334155', minWidth: '150px' }}>Apellido y Nombre</th>
+                          <tr
+                            style={{
+                              backgroundColor: '#1e293b',
+                              borderBottom: '2px solid #3b82f6'
+                            }}
+                          >
+                            <th
+                              style={{
+                                padding: '8px',
+                                textAlign: 'left',
+                                borderRight: '1px solid #334155',
+                                minWidth: '150px'
+                              }}
+                            >
+                              Apellido y Nombre
+                            </th>
                             {fechasMatriz.map((f, idx) => {
                               const partes = f.split('-')
-                              const formatoFecha = partes.length === 3 ? `${partes[2]}/${partes[1]}` : f
+                              const formatoFecha =
+                                partes.length === 3 ? `${partes[2]}/${partes[1]}` : f
                               return (
-                                <th key={idx} style={{ padding: '6px 4px', textAlign: 'center', borderRight: '1px solid #334155', minWidth: '40px', fontSize: '11px' }}>
+                                <th
+                                  key={idx}
+                                  style={{
+                                    padding: '6px 4px',
+                                    textAlign: 'center',
+                                    borderRight: '1px solid #334155',
+                                    minWidth: '40px',
+                                    fontSize: '11px'
+                                  }}
+                                >
                                   {formatoFecha}
                                 </th>
                               )
@@ -768,14 +1710,31 @@ export default function Home() {
                         <tbody>
                           {grupoAlumnos.map((a) => (
                             <tr key={a.id} style={{ borderBottom: '1px solid #334155' }}>
-                              <td style={{ padding: '8px', borderRight: '1px solid #334155', fontWeight: '500', whiteSpace: 'nowrap' }}>
+                              <td
+                                style={{
+                                  padding: '8px',
+                                  borderRight: '1px solid #334155',
+                                  fontWeight: '500',
+                                  whiteSpace: 'nowrap'
+                                }}
+                              >
                                 {a.apellido}, {a.nombre}
                               </td>
                               {fechasMatriz.map((f, idx) => {
-                                const reg = registrosMatriz.find(r => r.alumno_id === a.id && r.fecha === f)
+                                const reg = registrosMatriz.find(
+                                  (r) => r.alumno_id === a.id && r.fecha === f
+                                )
                                 const estado = reg ? reg.estado : ''
                                 return (
-                                  <td key={idx} style={{ padding: '6px 4px', textAlign: 'center', borderRight: '1px solid #334155', fontWeight: 'bold' }}>
+                                  <td
+                                    key={idx}
+                                    style={{
+                                      padding: '6px 4px',
+                                      textAlign: 'center',
+                                      borderRight: '1px solid #334155',
+                                      fontWeight: 'bold'
+                                    }}
+                                  >
                                     {estado === 'PRESENTE' ? (
                                       <span style={{ color: '#86efac' }}>•</span>
                                     ) : estado === 'TARDE' ? (
@@ -794,7 +1753,7 @@ export default function Home() {
                       </table>
                     </div>
                   </div>
-                ));
+                ))
               })()}
             </div>
           )}
@@ -803,17 +1762,73 @@ export default function Home() {
 
       {pestaña === 'participacion' && (
         <div>
-          <h3 style={{ color: '#93c5fd', marginBottom: '10px' }}>Contador de Puntos - Núcleo {nucleoPuntosActivo} ({fecha})</h3>
+          <h3 style={{ color: '#93c5fd', marginBottom: '10px' }}>
+            Contador de Puntos - Núcleo {nucleoPuntosActivo} ({fecha})
+          </h3>
           <ul style={{ listStyle: 'none', padding: 0 }}>
             {alumnos.map((a) => {
               const valor = conteos[a.id] || 0
               return (
-                <li key={a.id} style={{ padding: '12px 14px', marginBottom: '8px', backgroundColor: '#1e293b', borderRadius: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', border: '1px solid #334155' }}>
-                  <span style={{ fontWeight: '500' }}>{a.apellido}, {a.nombre}</span>
+                <li
+                  key={a.id}
+                  style={{
+                    padding: '12px 14px',
+                    marginBottom: '8px',
+                    backgroundColor: '#1e293b',
+                    borderRadius: '8px',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    border: '1px solid #334155'
+                  }}
+                >
+                  <span style={{ fontWeight: '500' }}>
+                    {a.apellido}, {a.nombre}
+                  </span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                    <button onClick={() => cambiarConteo(a.id, -1)} style={{ width: '36px', height: '36px', borderRadius: '6px', backgroundColor: '#dc2626', color: '#ffffff', border: 'none', fontSize: '18px', fontWeight: 'bold', cursor: 'pointer' }}>-</button>
-                    <span style={{ fontSize: '18px', fontWeight: 'bold', minWidth: '30px', textAlign: 'center', color: valor < 0 ? '#fca5a5' : valor > 0 ? '#86efac' : '#ffffff' }}>{valor}</span>
-                    <button onClick={() => cambiarConteo(a.id, 1)} style={{ width: '36px', height: '36px', borderRadius: '6px', backgroundColor: '#16a34a', color: '#ffffff', border: 'none', fontSize: '18px', fontWeight: 'bold', cursor: 'pointer' }}>+</button>
+                    <button
+                      onClick={() => cambiarConteo(a.id, -1)}
+                      style={{
+                        width: '36px',
+                        height: '36px',
+                        borderRadius: '6px',
+                        backgroundColor: '#dc2626',
+                        color: '#ffffff',
+                        border: 'none',
+                        fontSize: '18px',
+                        fontWeight: 'bold',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      -
+                    </button>
+                    <span
+                      style={{
+                        fontSize: '18px',
+                        fontWeight: 'bold',
+                        minWidth: '30px',
+                        textAlign: 'center',
+                        color: valor < 0 ? '#fca5a5' : valor > 0 ? '#86efac' : '#ffffff'
+                      }}
+                    >
+                      {valor}
+                    </span>
+                    <button
+                      onClick={() => cambiarConteo(a.id, 1)}
+                      style={{
+                        width: '36px',
+                        height: '36px',
+                        borderRadius: '6px',
+                        backgroundColor: '#16a34a',
+                        color: '#ffffff',
+                        border: 'none',
+                        fontSize: '18px',
+                        fontWeight: 'bold',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      +
+                    </button>
                   </div>
                 </li>
               )
@@ -821,14 +1836,34 @@ export default function Home() {
           </ul>
 
           <div style={{ display: 'flex', gap: '10px', marginTop: '20px', flexDirection: 'column' }}>
-            <button 
-              onClick={finalizarNucleoActual} 
-              style={{ padding: '14px', backgroundColor: '#16a34a', color: '#fff', fontWeight: 'bold', border: 'none', borderRadius: '8px', cursor: 'pointer', fontSize: '14px' }}>
+            <button
+              onClick={finalizarNucleoActual}
+              style={{
+                padding: '14px',
+                backgroundColor: '#16a34a',
+                color: '#fff',
+                fontWeight: 'bold',
+                border: 'none',
+                borderRadius: '8px',
+                cursor: 'pointer',
+                fontSize: '14px'
+              }}
+            >
               💾 Finalizar Núcleo {nucleoPuntosActivo} y Pasar al Siguiente
             </button>
-            <button 
-              onClick={cerrarCicloLectivo} 
-              style={{ padding: '12px', backgroundColor: '#dc2626', color: '#fff', fontWeight: 'bold', border: 'none', borderRadius: '8px', cursor: 'pointer', fontSize: '13px' }}>
+            <button
+              onClick={cerrarCicloLectivo}
+              style={{
+                padding: '12px',
+                backgroundColor: '#dc2626',
+                color: '#fff',
+                fontWeight: 'bold',
+                border: 'none',
+                borderRadius: '8px',
+                cursor: 'pointer',
+                fontSize: '13px'
+              }}
+            >
               🔒 Cerrar Ciclo Lectivo Definitivo
             </button>
           </div>
@@ -836,46 +1871,175 @@ export default function Home() {
       )}
 
       {pestaña === 'cierreClase' && (
-        <div style={{ backgroundColor: '#1e293b', padding: '20px', borderRadius: '10px', border: '1px solid #3b82f6' }}>
-          <h3 style={{ color: '#60a5fa', marginBottom: '15px' }}>⚡ Registro Libro de Tema - {fecha}</h3>
+        <div
+          style={{
+            backgroundColor: '#1e293b',
+            padding: '20px',
+            borderRadius: '10px',
+            border: '1px solid #3b82f6'
+          }}
+        >
+          <h3 style={{ color: '#60a5fa', marginBottom: '15px' }}>
+            ⚡ Registro Libro de Tema - {fecha}
+          </h3>
           <div style={{ marginBottom: '15px' }}>
-            <div style={{ backgroundColor: '#0f172a', padding: '12px', borderRadius: '8px', textAlign: 'center', border: '1px solid #334155' }}>
-              <span style={{ color: '#94a3b8', fontSize: '12px', display: 'block' }}>Asistencia del Grupo</span>
+            <div
+              style={{
+                backgroundColor: '#0f172a',
+                padding: '12px',
+                borderRadius: '8px',
+                textAlign: 'center',
+                border: '1px solid #334155'
+              }}
+            >
+              <span style={{ color: '#94a3b8', fontSize: '12px', display: 'block' }}>
+                Asistencia del Grupo
+              </span>
               <span style={{ fontSize: '16px', fontWeight: 'bold', color: '#86efac' }}>
-                {Object.values(asistencias).filter(e => e === 'PRESENTE' || e === 'TARDE').length} ✅ Presentes/Tarde / {Object.values(asistencias).filter(e => e === 'AUSENTE').length} ❌ Ausentes
+                {
+                  Object.values(asistencias).filter((e) => e === 'PRESENTE' || e === 'TARDE')
+                    .length
+                }{' '}
+                ✅ Presentes/Tarde /{' '}
+                {Object.values(asistencias).filter((e) => e === 'AUSENTE').length} ❌ Ausentes
               </span>
             </div>
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            <input type="text" value={contenidoClase} onChange={(e) => setContenidoClase(e.target.value)} placeholder="Contenido trabajado / Tema..." style={{ width: '100%', padding: '10px', borderRadius: '6px', backgroundColor: '#0f172a', color: '#fff', border: '1px solid #334155' }} />
-            <textarea value={actividadesClase} onChange={(e) => setActividadesClase(e.target.value)} placeholder="Actividades desarrolladas..." style={{ width: '100%', padding: '10px', borderRadius: '6px', backgroundColor: '#0f172a', color: '#fff', border: '1px solid #334155', height: '60px' }} />
-            <input type="text" value={obsClase} onChange={(e) => setObsClase(e.target.value)} placeholder="Observaciones pedagógicas..." style={{ width: '100%', padding: '10px', borderRadius: '6px', backgroundColor: '#0f172a', color: '#fff', border: '1px solid #334155' }} />
-            <button onClick={ejecutarCierreDeClase} style={{ padding: '16px', backgroundColor: '#16a34a', color: '#fff', fontWeight: 'bold', border: 'none', borderRadius: '8px', cursor: 'pointer', marginTop: '10px' }}>🔒 Guardar en Libro de Tema</button>
+            <input
+              type="text"
+              value={contenidoClase}
+              onChange={(e) => setContenidoClase(e.target.value)}
+              placeholder="Contenido trabajado / Tema..."
+              style={{
+                width: '100%',
+                padding: '10px',
+                borderRadius: '6px',
+                backgroundColor: '#0f172a',
+                color: '#fff',
+                border: '1px solid #334155'
+              }}
+            />
+            <textarea
+              value={actividadesClase}
+              onChange={(e) => setActividadesClase(e.target.value)}
+              placeholder="Actividades desarrolladas..."
+              style={{
+                width: '100%',
+                padding: '10px',
+                borderRadius: '6px',
+                backgroundColor: '#0f172a',
+                color: '#fff',
+                border: '1px solid #334155',
+                height: '60px'
+              }}
+            />
+            <input
+              type="text"
+              value={obsClase}
+              onChange={(e) => setObsClase(e.target.value)}
+              placeholder="Observaciones pedagógicas..."
+              style={{
+                width: '100%',
+                padding: '10px',
+                borderRadius: '6px',
+                backgroundColor: '#0f172a',
+                color: '#fff',
+                border: '1px solid #334155'
+              }}
+            />
+            <button
+              onClick={ejecutarCierreDeClase}
+              style={{
+                padding: '16px',
+                backgroundColor: '#16a34a',
+                color: '#fff',
+                fontWeight: 'bold',
+                border: 'none',
+                borderRadius: '8px',
+                cursor: 'pointer',
+                marginTop: '10px'
+              }}
+            >
+              🔒 Guardar en Libro de Tema
+            </button>
           </div>
         </div>
       )}
 
       {pestaña === 'historialClases' && (
         <div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '15px' }}>
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              marginBottom: '15px'
+            }}
+          >
             <h3 style={{ color: '#93c5fd', margin: 0 }}>📖 Historial de Clases Guardadas</h3>
-            <button onClick={exportarPDF} style={{ padding: '8px 12px', backgroundColor: '#2563eb', color: '#fff', border: 'none', borderRadius: '6px', fontSize: '12px', fontWeight: 'bold', cursor: 'pointer' }}>📥 Descargar PDF / Imprimir</button>
+            <button
+              onClick={exportarPDF}
+              style={{
+                padding: '8px 12px',
+                backgroundColor: '#2563eb',
+                color: '#fff',
+                border: 'none',
+                borderRadius: '6px',
+                fontSize: '12px',
+                fontWeight: 'bold',
+                cursor: 'pointer'
+              }}
+            >
+              📥 Descargar PDF / Imprimir
+            </button>
           </div>
 
           {historialClases.length === 0 ? (
-            <p style={{ color: '#94a3b8', textAlign: 'center', padding: '20px' }}>No hay cierres de clase registrados en este curso todavía.</p>
+            <p style={{ color: '#94a3b8', textAlign: 'center', padding: '20px' }}>
+              No hay cierres de clase registrados en este curso todavía.
+            </p>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
               {historialClases.map((cls) => (
-                <div key={cls.id} style={{ backgroundColor: '#1e293b', padding: '15px', borderRadius: '10px', border: '1px solid #334155' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', borderBottom: '1px solid #334155', paddingBottom: '6px' }}>
+                <div
+                  key={cls.id}
+                  style={{
+                    backgroundColor: '#1e293b',
+                    padding: '15px',
+                    borderRadius: '10px',
+                    border: '1px solid #334155'
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      marginBottom: '8px',
+                      borderBottom: '1px solid #334155',
+                      paddingBottom: '6px'
+                    }}
+                  >
                     <span style={{ fontWeight: 'bold', color: '#60a5fa' }}>📅 {cls.fecha}</span>
-                    <span style={{ fontSize: '12px', color: '#86efac' }}>👥 {cls.presentes || 0} Pres. | ❌ {cls.ausentes || 0} Aus.</span>
+                    <span style={{ fontSize: '12px', color: '#86efac' }}>
+                      👥 {cls.presentes || 0} Pres. | ❌ {cls.ausentes || 0} Aus.
+                    </span>
                   </div>
-                  <p style={{ margin: '6px 0', fontSize: '14px' }}><strong>Tema:</strong> {cls.contenido || 'Sin contenido especificado'}</p>
-                  {cls.actividades && <p style={{ margin: '6px 0', fontSize: '13px', color: '#cbd5e1' }}><strong>Actividades:</strong> {cls.actividades}</p>}
-                  {cls.observaciones && <p style={{ margin: '6px 0', fontSize: '13px', color: '#94a3b8' }}><strong>Observaciones:</strong> {cls.observaciones}</p>}
+                  <p style={{ margin: '6px 0', fontSize: '14px' }}>
+                    <strong>Tema:</strong> {cls.contenido || 'Sin contenido especificado'}
+                  </p>
+                  {cls.actividades && (
+                    <p style={{ margin: '6px 0', fontSize: '13px', color: '#cbd5e1' }}>
+                      <strong>Actividades:</strong> {cls.actividades}
+                    </p>
+                  )}
+                  {cls.observaciones && (
+                    <p style={{ margin: '6px 0', fontSize: '13px', color: '#94a3b8' }}>
+                      <strong>Observaciones:</strong> {cls.observaciones}
+                    </p>
+                  )}
                 </div>
               ))}
             </div>
@@ -884,14 +2048,46 @@ export default function Home() {
       )}
 
       {pestaña === 'agendar' && (
-        <div style={{ backgroundColor: '#1e293b', padding: '20px', borderRadius: '10px', border: '1px solid #3b82f6' }}>
+        <div
+          style={{
+            backgroundColor: '#1e293b',
+            padding: '20px',
+            borderRadius: '10px',
+            border: '1px solid #3b82f6'
+          }}
+        >
           <h3 style={{ color: '#60a5fa', marginBottom: '15px' }}>📅 Agendar Fechas e Insumos</h3>
-          
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginBottom: '20px', backgroundColor: '#0f172a', padding: '15px', borderRadius: '8px' }}>
+
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '12px',
+              marginBottom: '20px',
+              backgroundColor: '#0f172a',
+              padding: '15px',
+              borderRadius: '8px'
+            }}
+          >
             <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
               <div style={{ flex: 1, minWidth: '140px' }}>
-                <label style={{ fontSize: '12px', color: '#cbd5e1', display: 'block', marginBottom: '4px' }}>Tipo de Fecha</label>
-                <select value={tipoEvento} onChange={(e) => setTipoEvento(e.target.value)} style={{ width: '100%', padding: '10px', borderRadius: '6px', backgroundColor: '#1e293b', color: '#fff', border: '1px solid #334155' }}>
+                <label
+                  style={{ fontSize: '12px', color: '#cbd5e1', display: 'block', marginBottom: '4px' }}
+                >
+                  Tipo de Fecha
+                </label>
+                <select
+                  value={tipoEvento}
+                  onChange={(e) => setTipoEvento(e.target.value)}
+                  style={{
+                    width: '100%',
+                    padding: '10px',
+                    borderRadius: '6px',
+                    backgroundColor: '#1e293b',
+                    color: '#fff',
+                    border: '1px solid #334155'
+                  }}
+                >
                   <option value="Evaluación">📝 Evaluación</option>
                   <option value="Recuperatorio">🔄 Recuperatorio</option>
                   <option value="Evento">🎉 Evento / Jornada</option>
@@ -900,26 +2096,90 @@ export default function Home() {
               </div>
 
               <div style={{ flex: 1, minWidth: '140px' }}>
-                <label style={{ fontSize: '12px', color: '#cbd5e1', display: 'block', marginBottom: '4px' }}>Seleccionar Curso</label>
-                <select value={cursoEventoId} onChange={(e) => setCursoEventoId(e.target.value)} style={{ width: '100%', padding: '10px', borderRadius: '6px', backgroundColor: '#1e293b', color: '#fff', border: '1px solid #334155' }}>
-                  {cursos.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}
+                <label
+                  style={{ fontSize: '12px', color: '#cbd5e1', display: 'block', marginBottom: '4px' }}
+                >
+                  Seleccionar Curso
+                </label>
+                <select
+                  value={cursoEventoId}
+                  onChange={(e) => setCursoEventoId(e.target.value)}
+                  style={{
+                    width: '100%',
+                    padding: '10px',
+                    borderRadius: '6px',
+                    backgroundColor: '#1e293b',
+                    color: '#fff',
+                    border: '1px solid #334155'
+                  }}
+                >
+                  {cursos.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.nombre}
+                    </option>
+                  ))}
                 </select>
               </div>
             </div>
 
             <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
               <div style={{ flex: 1, minWidth: '140px' }}>
-                <label style={{ fontSize: '12px', color: '#cbd5e1', display: 'block', marginBottom: '4px' }}>Fecha Programada</label>
-                <input type="date" value={fechaEvento} onChange={(e) => setFechaEvento(e.target.value)} style={{ width: '100%', padding: '10px', borderRadius: '6px', backgroundColor: '#1e293b', color: '#fff', border: '1px solid #334155' }} />
+                <label
+                  style={{ fontSize: '12px', color: '#cbd5e1', display: 'block', marginBottom: '4px' }}
+                >
+                  Fecha Programada
+                </label>
+                <input
+                  type="date"
+                  value={fechaEvento}
+                  onChange={(e) => setFechaEvento(e.target.value)}
+                  style={{
+                    width: '100%',
+                    padding: '10px',
+                    borderRadius: '6px',
+                    backgroundColor: '#1e293b',
+                    color: '#fff',
+                    border: '1px solid #334155'
+                  }}
+                />
               </div>
             </div>
 
             <div>
-              <label style={{ fontSize: '12px', color: '#cbd5e1', display: 'block', marginBottom: '4px' }}>Detalle / Temario / Indicaciones</label>
-              <textarea value={tituloEvento} onChange={(e) => setTituloEvento(e.target.value)} placeholder="Ej: Evaluación de Vóley / Día del Estudiante..." style={{ width: '100%', height: '70px', padding: '10px', borderRadius: '6px', backgroundColor: '#1e293b', color: '#fff', border: '1px solid #334155' }} />
+              <label
+                style={{ fontSize: '12px', color: '#cbd5e1', display: 'block', marginBottom: '4px' }}
+              >
+                Detalle / Temario / Indicaciones
+              </label>
+              <textarea
+                value={tituloEvento}
+                onChange={(e) => setTituloEvento(e.target.value)}
+                placeholder="Ej: Evaluación de Vóley / Día del Estudiante..."
+                style={{
+                  width: '100%',
+                  height: '70px',
+                  padding: '10px',
+                  borderRadius: '6px',
+                  backgroundColor: '#1e293b',
+                  color: '#fff',
+                  border: '1px solid #334155'
+                }}
+              />
             </div>
 
-            <button onClick={guardarEventoAgenda} style={{ padding: '12px', backgroundColor: '#16a34a', color: '#fff', fontWeight: 'bold', border: 'none', borderRadius: '8px', cursor: 'pointer', marginTop: '8px' }}>
+            <button
+              onClick={guardarEventoAgenda}
+              style={{
+                padding: '12px',
+                backgroundColor: '#16a34a',
+                color: '#fff',
+                fontWeight: 'bold',
+                border: 'none',
+                borderRadius: '8px',
+                cursor: 'pointer',
+                marginTop: '8px'
+              }}
+            >
               📌 Guardar en la Agenda
             </button>
           </div>
@@ -930,15 +2190,50 @@ export default function Home() {
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
               {agendaEventos.map((ev) => (
-                <div key={ev.id} style={{ padding: '12px', backgroundColor: '#0f172a', borderRadius: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', border: '1px solid #334155' }}>
+                <div
+                  key={ev.id}
+                  style={{
+                    padding: '12px',
+                    backgroundColor: '#0f172a',
+                    borderRadius: '8px',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    border: '1px solid #334155'
+                  }}
+                >
                   <div>
-                    <span style={{ fontSize: '11px', fontWeight: 'bold', color: '#60a5fa', display: 'block' }}>[{ev.tipo || 'Evaluación'}]</span>
-                    <span style={{ fontWeight: 'bold', color: '#fff', fontSize: '14px' }}>{ev.titulo}</span>
+                    <span
+                      style={{
+                        fontSize: '11px',
+                        fontWeight: 'bold',
+                        color: '#60a5fa',
+                        display: 'block'
+                      }}
+                    >
+                      [{ev.tipo || 'Evaluación'}]
+                    </span>
+                    <span style={{ fontWeight: 'bold', color: '#fff', fontSize: '14px' }}>
+                      {ev.titulo}
+                    </span>
                     <div style={{ fontSize: '12px', color: '#94a3b8', marginTop: '2px' }}>
                       🏫 <strong>{ev.cursos?.nombre || 'Curso'}</strong> | 📅 {ev.fecha}
                     </div>
                   </div>
-                  <button onClick={() => eliminarEventoAgenda(ev.id)} style={{ padding: '6px 10px', backgroundColor: '#dc2626', color: '#fff', border: 'none', borderRadius: '4px', fontSize: '11px', cursor: 'pointer' }}>Borrar</button>
+                  <button
+                    onClick={() => eliminarEventoAgenda(ev.id)}
+                    style={{
+                      padding: '6px 10px',
+                      backgroundColor: '#dc2626',
+                      color: '#fff',
+                      border: 'none',
+                      borderRadius: '4px',
+                      fontSize: '11px',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Borrar
+                  </button>
                 </div>
               ))}
             </div>
@@ -947,19 +2242,69 @@ export default function Home() {
       )}
 
       {pestaña === 'ausDoc' && (
-        <div style={{ backgroundColor: '#1e293b', padding: '20px', borderRadius: '10px', border: '1px solid #3b82f6' }}>
-          <h3 style={{ color: '#60a5fa', marginBottom: '15px' }}>📖 Registro de Ausentismo Docente</h3>
-          
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginBottom: '20px', backgroundColor: '#0f172a', padding: '15px', borderRadius: '8px' }}>
+        <div
+          style={{
+            backgroundColor: '#1e293b',
+            padding: '20px',
+            borderRadius: '10px',
+            border: '1px solid #3b82f6'
+          }}
+        >
+          <h3 style={{ color: '#60a5fa', marginBottom: '15px' }}>
+            📖 Registro de Ausentismo Docente
+          </h3>
+
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '12px',
+              marginBottom: '20px',
+              backgroundColor: '#0f172a',
+              padding: '15px',
+              borderRadius: '8px'
+            }}
+          >
             <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
               <div style={{ flex: 1, minWidth: '140px' }}>
-                <label style={{ fontSize: '12px', color: '#cbd5e1', display: 'block', marginBottom: '4px' }}>Fecha de la Inasistencia</label>
-                <input type="date" value={fechaAusencia} onChange={(e) => setFechaAusencia(e.target.value)} style={{ width: '100%', padding: '10px', borderRadius: '6px', backgroundColor: '#1e293b', color: '#fff', border: '1px solid #334155' }} />
+                <label
+                  style={{ fontSize: '12px', color: '#cbd5e1', display: 'block', marginBottom: '4px' }}
+                >
+                  Fecha de la Inasistencia
+                </label>
+                <input
+                  type="date"
+                  value={fechaAusencia}
+                  onChange={(e) => setFechaAusencia(e.target.value)}
+                  style={{
+                    width: '100%',
+                    padding: '10px',
+                    borderRadius: '6px',
+                    backgroundColor: '#1e293b',
+                    color: '#fff',
+                    border: '1px solid #334155'
+                  }}
+                />
               </div>
 
               <div style={{ flex: 1, minWidth: '140px' }}>
-                <label style={{ fontSize: '12px', color: '#cbd5e1', display: 'block', marginBottom: '4px' }}>Tipo / Artículo de Licencia</label>
-                <select value={tipoAusencia} onChange={(e) => setTipoAusencia(e.target.value)} style={{ width: '100%', padding: '10px', borderRadius: '6px', backgroundColor: '#1e293b', color: '#fff', border: '1px solid #334155' }}>
+                <label
+                  style={{ fontSize: '12px', color: '#cbd5e1', display: 'block', marginBottom: '4px' }}
+                >
+                  Tipo / Artículo de Licencia
+                </label>
+                <select
+                  value={tipoAusencia}
+                  onChange={(e) => setTipoAusencia(e.target.value)}
+                  style={{
+                    width: '100%',
+                    padding: '10px',
+                    borderRadius: '6px',
+                    backgroundColor: '#1e293b',
+                    color: '#fff',
+                    border: '1px solid #334155'
+                  }}
+                >
                   <option value="CM">🏥 CM - Carpeta Médica</option>
                   <option value="RP">👤 RP - Razones Particulares</option>
                   <option value="CAP">📚 CAP - Capacitación / Perfeccionamiento</option>
@@ -970,30 +2315,94 @@ export default function Home() {
             </div>
 
             <div>
-              <label style={{ fontSize: '12px', color: '#cbd5e1', display: 'block', marginBottom: '4px' }}>Razón / Justificación / Certificado</label>
-              <textarea value={motivoAusencia} onChange={(e) => setMotivoAusencia(e.target.value)} placeholder="Ej: Certificado médico..." style={{ width: '100%', height: '70px', padding: '10px', borderRadius: '6px', backgroundColor: '#1e293b', color: '#fff', border: '1px solid #334155' }} />
+              <label
+                style={{ fontSize: '12px', color: '#cbd5e1', display: 'block', marginBottom: '4px' }}
+              >
+                Razón / Justificación / Certificado
+              </label>
+              <textarea
+                value={motivoAusencia}
+                onChange={(e) => setMotivoAusencia(e.target.value)}
+                placeholder="Ej: Certificado médico..."
+                style={{
+                  width: '100%',
+                  height: '70px',
+                  padding: '10px',
+                  borderRadius: '6px',
+                  backgroundColor: '#1e293b',
+                  color: '#fff',
+                  border: '1px solid #334155'
+                }}
+              />
             </div>
 
-            <button onClick={registrarAusenciaDocente} style={{ padding: '12px', backgroundColor: '#16a34a', color: '#fff', fontWeight: 'bold', border: 'none', borderRadius: '8px', cursor: 'pointer', marginTop: '8px' }}>
+            <button
+              onClick={registrarAusenciaDocente}
+              style={{
+                padding: '12px',
+                backgroundColor: '#16a34a',
+                color: '#fff',
+                fontWeight: 'bold',
+                border: 'none',
+                borderRadius: '8px',
+                cursor: 'pointer',
+                marginTop: '8px'
+              }}
+            >
               💾 Registrar Inasistencia
             </button>
           </div>
 
-          <h4 style={{ color: '#93c5fd', marginBottom: '10px' }}>Historial de Inasistencias Docentes:</h4>
+          <h4 style={{ color: '#93c5fd', marginBottom: '10px' }}>
+            Historial de Inasistencias Docentes:
+          </h4>
           {historialAusencias.length === 0 ? (
             <p style={{ color: '#94a3b8', fontSize: '13px' }}>No hay inasistencias registradas.</p>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
               {historialAusencias.map((aus) => (
-                <div key={aus.id} style={{ padding: '12px', backgroundColor: '#0f172a', borderRadius: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', border: '1px solid #334155' }}>
+                <div
+                  key={aus.id}
+                  style={{
+                    padding: '12px',
+                    backgroundColor: '#0f172a',
+                    borderRadius: '8px',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    border: '1px solid #334155'
+                  }}
+                >
                   <div>
-                    <span style={{ fontSize: '12px', fontWeight: 'bold', color: '#fca5a5', display: 'block' }}>📌 Tipo: {aus.tipo}</span>
+                    <span
+                      style={{
+                        fontSize: '12px',
+                        fontWeight: 'bold',
+                        color: '#fca5a5',
+                        display: 'block'
+                      }}
+                    >
+                      📌 Tipo: {aus.tipo}
+                    </span>
                     <span style={{ color: '#fff', fontSize: '13px' }}>{aus.motivo}</span>
                     <div style={{ fontSize: '11px', color: '#94a3b8', marginTop: '2px' }}>
                       📅 Fecha: {aus.fecha}
                     </div>
                   </div>
-                  <button onClick={() => eliminarAusenciaDocente(aus.id)} style={{ padding: '6px 10px', backgroundColor: '#dc2626', color: '#fff', border: 'none', borderRadius: '4px', fontSize: '11px', cursor: 'pointer' }}>Borrar</button>
+                  <button
+                    onClick={() => eliminarAusenciaDocente(aus.id)}
+                    style={{
+                      padding: '6px 10px',
+                      backgroundColor: '#dc2626',
+                      color: '#fff',
+                      border: 'none',
+                      borderRadius: '4px',
+                      fontSize: '11px',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Borrar
+                  </button>
                 </div>
               ))}
             </div>
@@ -1003,29 +2412,159 @@ export default function Home() {
 
       {pestaña === 'calificaciones' && (
         <div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '15px' }}>
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              marginBottom: '15px'
+            }}
+          >
             <h3 style={{ color: '#93c5fd', margin: 0 }}>Calificaciones por Núcleos</h3>
-            <button onClick={exportarPDF} style={{ padding: '8px 12px', backgroundColor: '#2563eb', color: '#fff', border: 'none', borderRadius: '6px', fontSize: '12px', fontWeight: 'bold', cursor: 'pointer' }}>📥 Descargar PDF / Imprimir</button>
+            <button
+              onClick={exportarPDF}
+              style={{
+                padding: '8px 12px',
+                backgroundColor: '#2563eb',
+                color: '#fff',
+                border: 'none',
+                borderRadius: '6px',
+                fontSize: '12px',
+                fontWeight: 'bold',
+                cursor: 'pointer'
+              }}
+            >
+              📥 Descargar PDF / Imprimir
+            </button>
           </div>
 
           {alumnos.map((a) => (
-            <div key={a.id} style={{ backgroundColor: '#1e293b', padding: '15px', borderRadius: '10px', marginBottom: '15px', border: '1px solid #334155' }}>
-              <h4 style={{ color: '#60a5fa', marginBottom: '10px' }}>{a.apellido}, {a.nombre}</h4>
+            <div
+              key={a.id}
+              style={{
+                backgroundColor: '#1e293b',
+                padding: '15px',
+                borderRadius: '10px',
+                marginBottom: '15px',
+                border: '1px solid #334155'
+              }}
+            >
+              <h4 style={{ color: '#60a5fa', marginBottom: '10px' }}>
+                {a.apellido}, {a.nombre}
+              </h4>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 {[1, 2, 3, 4, 5, 6].map((nuc) => {
                   const reg = calificacionesCurso[a.id]?.[nuc] || {}
                   return (
-                    <div key={nuc} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#0f172a', padding: '8px', borderRadius: '6px', flexWrap: 'wrap', gap: '6px' }}>
+                    <div
+                      key={nuc}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        backgroundColor: '#0f172a',
+                        padding: '8px',
+                        borderRadius: '6px',
+                        flexWrap: 'wrap',
+                        gap: '6px'
+                      }}
+                    >
                       <span style={{ fontWeight: 'bold', color: '#cbd5e1' }}>Núcleo {nuc}</span>
-                      <div style={{ display: 'flex', gap: '4px', alignItems: 'center', flexWrap: 'wrap' }}>
+                      <div
+                        style={{
+                          display: 'flex',
+                          gap: '4px',
+                          alignItems: 'center',
+                          flexWrap: 'wrap'
+                        }}
+                      >
                         <span style={{ fontSize: '10px', color: '#94a3b8' }}>Reg:</span>
-                        <input type="number" step="0.1" value={reg.nota_regular ?? ''} onChange={(e) => actualizarCalificacion(a.id, nuc, 'nota_regular', e.target.value)} onBlur={(e) => actualizarCalificacion(a.id, nuc, 'nota_regular', e.target.value)} style={{ width: '40px', padding: '4px', textAlign: 'center', background: '#1e293b', color: '#fff', border: '1px solid #334155', borderRadius: '4px' }} />
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={reg.nota_regular ?? ''}
+                          onChange={(e) =>
+                            actualizarCalificacion(a.id, nuc, 'nota_regular', e.target.value)
+                          }
+                          onBlur={(e) =>
+                            actualizarCalificacion(a.id, nuc, 'nota_regular', e.target.value)
+                          }
+                          style={{
+                            width: '40px',
+                            padding: '4px',
+                            textAlign: 'center',
+                            background: '#1e293b',
+                            color: '#fff',
+                            border: '1px solid #334155',
+                            borderRadius: '4px'
+                          }}
+                        />
                         <span style={{ fontSize: '10px', color: '#94a3b8' }}>Rec1:</span>
-                        <input type="number" step="0.1" value={reg.recu_1 ?? ''} onChange={(e) => actualizarCalificacion(a.id, nuc, 'recu_1', e.target.value)} onBlur={(e) => actualizarCalificacion(a.id, nuc, 'recu_1', e.target.value)} style={{ width: '40px', padding: '4px', textAlign: 'center', background: '#1e293b', color: '#fff', border: '1px solid #334155', borderRadius: '4px' }} />
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={reg.recu_1 ?? ''}
+                          onChange={(e) =>
+                            actualizarCalificacion(a.id, nuc, 'recu_1', e.target.value)
+                          }
+                          onBlur={(e) =>
+                            actualizarCalificacion(a.id, nuc, 'recu_1', e.target.value)
+                          }
+                          style={{
+                            width: '40px',
+                            padding: '4px',
+                            textAlign: 'center',
+                            background: '#1e293b',
+                            color: '#fff',
+                            border: '1px solid #334155',
+                            borderRadius: '4px'
+                          }}
+                        />
                         <span style={{ fontSize: '10px', color: '#94a3b8' }}>Rec2:</span>
-                        <input type="number" step="0.1" value={reg.recu_2 ?? ''} onChange={(e) => actualizarCalificacion(a.id, nuc, 'recu_2', e.target.value)} onBlur={(e) => actualizarCalificacion(a.id, nuc, 'recu_2', e.target.value)} style={{ width: '40px', padding: '4px', textAlign: 'center', background: '#1e293b', color: '#fff', border: '1px solid #334155', borderRadius: '4px' }} />
-                        <span style={{ fontSize: '10px', color: '#60a5fa', fontWeight: 'bold' }}>Final:</span>
-                        <input type="number" step="0.1" value={reg.nota_final ?? ''} onChange={(e) => actualizarCalificacion(a.id, nuc, 'nota_final', e.target.value)} onBlur={(e) => actualizarCalificacion(a.id, nuc, 'nota_final', e.target.value)} style={{ width: '45px', padding: '4px', textAlign: 'center', background: '#2563eb', color: '#fff', border: 'none', borderRadius: '4px', fontWeight: 'bold' }} />
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={reg.recu_2 ?? ''}
+                          onChange={(e) =>
+                            actualizarCalificacion(a.id, nuc, 'recu_2', e.target.value)
+                          }
+                          onBlur={(e) =>
+                            actualizarCalificacion(a.id, nuc, 'recu_2', e.target.value)
+                          }
+                          style={{
+                            width: '40px',
+                            padding: '4px',
+                            textAlign: 'center',
+                            background: '#1e293b',
+                            color: '#fff',
+                            border: '1px solid #334155',
+                            borderRadius: '4px'
+                          }}
+                        />
+                        <span style={{ fontSize: '10px', color: '#60a5fa', fontWeight: 'bold' }}>
+                          Final:
+                        </span>
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={reg.nota_final ?? ''}
+                          onChange={(e) =>
+                            actualizarCalificacion(a.id, nuc, 'nota_final', e.target.value)
+                          }
+                          onBlur={(e) =>
+                            actualizarCalificacion(a.id, nuc, 'nota_final', e.target.value)
+                          }
+                          style={{
+                            width: '45px',
+                            padding: '4px',
+                            textAlign: 'center',
+                            background: '#2563eb',
+                            color: '#fff',
+                            border: 'none',
+                            borderRadius: '4px',
+                            fontWeight: 'bold'
+                          }}
+                        />
                       </div>
                     </div>
                   )
@@ -1037,57 +2576,173 @@ export default function Home() {
       )}
 
       {pestaña === 'informeAlumno' && (
-        <div style={{ backgroundColor: '#1e293b', padding: '20px', borderRadius: '10px', border: '1px solid #334155' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '15px' }}>
+        <div
+          style={{
+            backgroundColor: '#1e293b',
+            padding: '20px',
+            borderRadius: '10px',
+            border: '1px solid #334155'
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              marginBottom: '15px'
+            }}
+          >
             <h3 style={{ color: '#60a5fa', margin: 0 }}>👤 Informe Individual por Alumno</h3>
-            <button onClick={exportarPDF} style={{ padding: '8px 12px', backgroundColor: '#2563eb', color: '#fff', border: 'none', borderRadius: '6px', fontSize: '12px', fontWeight: 'bold', cursor: 'pointer' }}>📥 Descargar PDF / Imprimir</button>
+            <button
+              onClick={exportarPDF}
+              style={{
+                padding: '8px 12px',
+                backgroundColor: '#2563eb',
+                color: '#fff',
+                border: 'none',
+                borderRadius: '6px',
+                fontSize: '12px',
+                fontWeight: 'bold',
+                cursor: 'pointer'
+              }}
+            >
+              📥 Descargar PDF / Imprimir
+            </button>
           </div>
 
-          <select value={alumnoInformeId} onChange={(e) => setAlumnoInformeId(e.target.value)} style={{ width: '100%', padding: '10px', borderRadius: '6px', backgroundColor: '#0f172a', color: '#fff', border: '1px solid #3b82f6', marginBottom: '15px' }}>
-            {alumnos.map(a => <option key={a.id} value={a.id}>{a.apellido}, {a.nombre}</option>)}
+          <select
+            value={alumnoInformeId}
+            onChange={(e) => setAlumnoInformeId(e.target.value)}
+            style={{
+              width: '100%',
+              padding: '10px',
+              borderRadius: '6px',
+              backgroundColor: '#0f172a',
+              color: '#fff',
+              border: '1px solid #3b82f6',
+              marginBottom: '15px'
+            }}
+          >
+            {alumnos.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.apellido}, {a.nombre}
+              </option>
+            ))}
           </select>
 
           {alumnoInformeId && (
             <div>
-              <div style={{ backgroundColor: '#0f172a', padding: '12px', borderRadius: '8px', textAlign: 'center', marginBottom: '15px', border: '1px solid #334155' }}>
-                <span style={{ color: '#94a3b8', fontSize: '12px' }}>Asistencia Total Acumulada</span>
+              <div
+                style={{
+                  backgroundColor: '#0f172a',
+                  padding: '12px',
+                  borderRadius: '8px',
+                  textAlign: 'center',
+                  marginBottom: '15px',
+                  border: '1px solid #334155'
+                }}
+              >
+                <span style={{ color: '#94a3b8', fontSize: '12px' }}>
+                  Asistencia Total Acumulada
+                </span>
                 <p style={{ fontSize: '18px', fontWeight: 'bold', margin: '5px 0 0 0' }}>
-                  <span style={{ color: '#86efac' }}>{historialAlumno.asistencias?.filter(a => a.estado === 'PRESENTE').length || 0} Presentes</span>
+                  <span style={{ color: '#86efac' }}>
+                    {historialAlumno.asistencias?.filter((a) => a.estado === 'PRESENTE').length || 0}{' '}
+                    Presentes
+                  </span>
                   {' / '}
-                  <span style={{ color: '#fb923c' }}>{historialAlumno.asistencias?.filter(a => a.estado === 'TARDE').length || 0} Tarde</span>
+                  <span style={{ color: '#fb923c' }}>
+                    {historialAlumno.asistencias?.filter((a) => a.estado === 'TARDE').length || 0}{' '}
+                    Tarde
+                  </span>
                   {' / '}
-                  <span style={{ color: '#fca5a5' }}>{historialAlumno.asistencias?.filter(a => a.estado === 'AUSENTE').length || 0} Ausentes</span>
+                  <span style={{ color: '#fca5a5' }}>
+                    {historialAlumno.asistencias?.filter((a) => a.estado === 'AUSENTE').length || 0}{' '}
+                    Ausentes
+                  </span>
                 </p>
               </div>
 
-              <div style={{ backgroundColor: '#0f172a', padding: '15px', borderRadius: '8px', marginBottom: '15px', border: '1px solid #334155' }}>
-                <h4 style={{ color: '#93c5fd', fontSize: '13px', margin: '0 0 10px 0' }}>⭐ Puntos Acumulados por Núcleo:</h4>
+              <div
+                style={{
+                  backgroundColor: '#0f172a',
+                  padding: '15px',
+                  borderRadius: '8px',
+                  marginBottom: '15px',
+                  border: '1px solid #334155'
+                }}
+              >
+                <h4 style={{ color: '#93c5fd', fontSize: '13px', margin: '0 0 10px 0' }}>
+                  ⭐ Puntos Acumulados por Núcleo:
+                </h4>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px' }}>
-                  {[1, 2, 3, 4, 5, 6].map(nuc => {
-                    const ptsNucleo = historialAlumno.puntos?.find(p => p.nucleo_numero === nuc)?.puntos || 0
+                  {[1, 2, 3, 4, 5, 6].map((nuc) => {
+                    const ptsNucleo =
+                      historialAlumno.puntos?.find((p) => p.nucleo_numero === nuc)?.puntos || 0
                     return (
-                      <div key={nuc} style={{ backgroundColor: '#1e293b', padding: '8px', borderRadius: '6px', textAlign: 'center', border: '1px solid #334155' }}>
-                        <span style={{ fontSize: '10px', color: '#cbd5e1', display: 'block' }}>Núcleo {nuc}</span>
-                        <span style={{ fontSize: '14px', fontWeight: 'bold', color: '#60a5fa' }}>{ptsNucleo} pts</span>
+                      <div
+                        key={nuc}
+                        style={{
+                          backgroundColor: '#1e293b',
+                          padding: '8px',
+                          borderRadius: '6px',
+                          textAlign: 'center',
+                          border: '1px solid #334155'
+                        }}
+                      >
+                        <span style={{ fontSize: '10px', color: '#cbd5e1', display: 'block' }}>
+                          Núcleo {nuc}
+                        </span>
+                        <span style={{ fontSize: '14px', fontWeight: 'bold', color: '#60a5fa' }}>
+                          {ptsNucleo} pts
+                        </span>
                       </div>
                     )
                   })}
                 </div>
               </div>
 
-              <div style={{ backgroundColor: '#0f172a', padding: '15px', borderRadius: '8px', border: '1px solid #334155' }}>
-                <h4 style={{ color: '#93c5fd', fontSize: '13px', margin: '0 0 10px 0' }}>📝 Estado de Calificaciones por Núcleo:</h4>
+              <div
+                style={{
+                  backgroundColor: '#0f172a',
+                  padding: '15px',
+                  borderRadius: '8px',
+                  border: '1px solid #334155'
+                }}
+              >
+                <h4 style={{ color: '#93c5fd', fontSize: '13px', margin: '0 0 10px 0' }}>
+                  📝 Estado de Calificaciones por Núcleo:
+                </h4>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  {[1, 2, 3, 4, 5, 6].map(nuc => {
+                  {[1, 2, 3, 4, 5, 6].map((nuc) => {
                     const n = calificacionesCurso[alumnoInformeId]?.[nuc] || {}
                     return (
-                      <div key={nuc} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#1e293b', padding: '8px 12px', borderRadius: '6px', fontSize: '12px' }}>
+                      <div
+                        key={nuc}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          backgroundColor: '#1e293b',
+                          padding: '8px 12px',
+                          borderRadius: '6px',
+                          fontSize: '12px'
+                        }}
+                      >
                         <span style={{ fontWeight: 'bold', color: '#cbd5e1' }}>Núcleo {nuc}</span>
                         <div style={{ display: 'flex', gap: '10px', color: '#94a3b8' }}>
-                          <span>Reg: <strong style={{ color: '#fff' }}>{n.nota_regular ?? '-'}</strong></span>
-                          <span>R1: <strong style={{ color: '#fff' }}>{n.recu_1 ?? '-'}</strong></span>
-                          <span>R2: <strong style={{ color: '#fff' }}>{n.recu_2 ?? '-'}</strong></span>
-                          <span style={{ color: '#60a5fa' }}>Final: <strong style={{ color: '#86efac' }}>{n.nota_final ?? '-'}</strong></span>
+                          <span>
+                            Reg: <strong style={{ color: '#fff' }}>{n.nota_regular ?? '-'}</strong>
+                          </span>
+                          <span>
+                            R1: <strong style={{ color: '#fff' }}>{n.recu_1 ?? '-'}</strong>
+                          </span>
+                          <span>
+                            R2: <strong style={{ color: '#fff' }}>{n.recu_2 ?? '-'}</strong>
+                          </span>
+                          <span style={{ color: '#60a5fa' }}>
+                            Final: <strong style={{ color: '#86efac' }}>{n.nota_final ?? '-'}</strong>
+                          </span>
                         </div>
                       </div>
                     )
@@ -1100,53 +2755,541 @@ export default function Home() {
       )}
 
       {pestaña === 'informeCurso' && (
-        <div style={{ backgroundColor: '#1e293b', padding: '20px', borderRadius: '10px', border: '1px solid #334155' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '15px' }}>
-            <h3 style={{ color: '#60a5fa', margin: 0 }}>📊 Informe General del Curso</h3>
-            <button onClick={exportarPDF} style={{ padding: '8px 12px', backgroundColor: '#2563eb', color: '#fff', border: 'none', borderRadius: '6px', fontSize: '12px', fontWeight: 'bold', cursor: 'pointer' }}>📥 Descargar PDF / Imprimir</button>
-          </div>
-          
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '15px' }}>
-            <div style={{ backgroundColor: '#0f172a', padding: '12px', borderRadius: '8px', textAlign: 'center', border: '1px solid #334155' }}>
-              <span style={{ color: '#94a3b8', fontSize: '12px' }}>Total Alumnos</span>
-              <p style={{ fontSize: '20px', fontWeight: 'bold', color: '#3b82f6', margin: '5px 0 0 0' }}>{alumnos.length}</p>
+        <div
+          style={{
+            backgroundColor: '#1e293b',
+            padding: '20px',
+            borderRadius: '10px',
+            border: '1px solid #334155'
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              marginBottom: '15px',
+              flexWrap: 'wrap',
+              gap: '10px'
+            }}
+          >
+            <div>
+              <h3 style={{ color: '#60a5fa', margin: 0 }}>📊 Informe General del Curso</h3>
+              <span style={{ fontSize: '12px', color: '#94a3b8' }}>{nombreCursoActual}</span>
             </div>
-            <div style={{ backgroundColor: '#0f172a', padding: '12px', borderRadius: '8px', textAlign: 'center', border: '1px solid #334155' }}>
+            <button
+              onClick={exportarPDF}
+              style={{
+                padding: '8px 12px',
+                backgroundColor: '#2563eb',
+                color: '#fff',
+                border: 'none',
+                borderRadius: '6px',
+                fontSize: '12px',
+                fontWeight: 'bold',
+                cursor: 'pointer'
+              }}
+            >
+              📥 Descargar PDF / Imprimir
+            </button>
+          </div>
+
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
+              gap: '10px',
+              marginBottom: '15px'
+            }}
+          >
+            <div
+              style={{
+                backgroundColor: '#0f172a',
+                padding: '12px',
+                borderRadius: '8px',
+                textAlign: 'center',
+                border: '1px solid #334155'
+              }}
+            >
+              <span style={{ color: '#94a3b8', fontSize: '12px' }}>Total Alumnos</span>
+              <p
+                style={{
+                  fontSize: '20px',
+                  fontWeight: 'bold',
+                  color: '#3b82f6',
+                  margin: '5px 0 0 0'
+                }}
+              >
+                {alumnos.length}
+              </p>
+            </div>
+            <div
+              style={{
+                backgroundColor: '#0f172a',
+                padding: '12px',
+                borderRadius: '8px',
+                textAlign: 'center',
+                border: '1px solid #334155'
+              }}
+            >
               <span style={{ color: '#94a3b8', fontSize: '12px' }}>Clases Impartidas</span>
-              <p style={{ fontSize: '20px', fontWeight: 'bold', color: '#4ade80', margin: '5px 0 0 0' }}>{informeCursoStats.totalClases}</p>
+              <p
+                style={{
+                  fontSize: '20px',
+                  fontWeight: 'bold',
+                  color: '#4ade80',
+                  margin: '5px 0 0 0'
+                }}
+              >
+                {informeCursoStats.clasesDesarrolladas}
+              </p>
+              <span style={{ fontSize: '10px', color: '#64748b' }}>
+                ({informeCursoStats.diasConAsistencia} con lista / {informeCursoStats.totalClases}{' '}
+                en libro)
+              </span>
+            </div>
+            <div
+              style={{
+                backgroundColor: '#0f172a',
+                padding: '12px',
+                borderRadius: '8px',
+                textAlign: 'center',
+                border: '1px solid #334155'
+              }}
+            >
+              <span style={{ color: '#94a3b8', fontSize: '12px' }}>Promedio General</span>
+              <p
+                style={{
+                  fontSize: '20px',
+                  fontWeight: 'bold',
+                  color: '#fde047',
+                  margin: '5px 0 0 0'
+                }}
+              >
+                {informeCursoStats.promedioGeneral !== null
+                  ? informeCursoStats.promedioGeneral
+                  : '-'}
+              </p>
+              <span style={{ fontSize: '10px', color: '#64748b' }}>
+                ({informeCursoStats.totalNotasFinales} notas finales)
+              </span>
+            </div>
+            <div
+              style={{
+                backgroundColor: '#0f172a',
+                padding: '12px',
+                borderRadius: '8px',
+                textAlign: 'center',
+                border: '1px solid #334155'
+              }}
+            >
+              <span style={{ color: '#94a3b8', fontSize: '12px' }}>Desaprobados (&lt; 6)</span>
+              <p
+                style={{
+                  fontSize: '20px',
+                  fontWeight: 'bold',
+                  color: informeCursoStats.desaprobadosCount > 0 ? '#fca5a5' : '#86efac',
+                  margin: '5px 0 0 0'
+                }}
+              >
+                {informeCursoStats.desaprobadosCount}
+              </p>
+              <span style={{ fontSize: '10px', color: '#64748b' }}>(Notas finales bajo 6)</span>
             </div>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '15px' }}>
-            <div style={{ backgroundColor: '#0f172a', padding: '12px', borderRadius: '8px', textAlign: 'center', border: '1px solid #334155' }}>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+              gap: '10px',
+              marginBottom: '20px'
+            }}
+          >
+            <div
+              style={{
+                backgroundColor: '#0f172a',
+                padding: '12px',
+                borderRadius: '8px',
+                textAlign: 'center',
+                border: '1px solid #334155'
+              }}
+            >
               <span style={{ color: '#94a3b8', fontSize: '12px' }}>% Asistencia del Curso</span>
-              <p style={{ fontSize: '22px', fontWeight: 'bold', color: '#86efac', margin: '5px 0 0 0' }}>
+              <p
+                style={{
+                  fontSize: '22px',
+                  fontWeight: 'bold',
+                  color: '#86efac',
+                  margin: '5px 0 0 0'
+                }}
+              >
                 {informeCursoStats.pctAsistencia}%
               </p>
-              <span style={{ fontSize: '10px', color: '#64748b' }}>({informeCursoStats.presentismos} Pres / {informeCursoStats.ausentismos} Aus)</span>
+              <span style={{ fontSize: '11px', color: '#cbd5e1' }}>
+                {informeCursoStats.presentes} Pres · {informeCursoStats.tardes} Tarde ·{' '}
+                {informeCursoStats.ausentes} Aus
+              </span>
             </div>
-            <div style={{ backgroundColor: '#0f172a', padding: '12px', borderRadius: '8px', textAlign: 'center', border: '1px solid #334155' }}>
-              <span style={{ color: '#94a3b8', fontSize: '12px' }}>% Aprobados (Notas $\ge$ 6)</span>
-              <p style={{ fontSize: '22px', fontWeight: 'bold', color: '#60a5fa', margin: '5px 0 0 0' }}>
+            <div
+              style={{
+                backgroundColor: '#0f172a',
+                padding: '12px',
+                borderRadius: '8px',
+                textAlign: 'center',
+                border: '1px solid #334155'
+              }}
+            >
+              <span style={{ color: '#94a3b8', fontSize: '12px' }}>% Aprobados (Notas &ge; 6)</span>
+              <p
+                style={{
+                  fontSize: '22px',
+                  fontWeight: 'bold',
+                  color: '#60a5fa',
+                  margin: '5px 0 0 0'
+                }}
+              >
                 {informeCursoStats.pctAprobados}%
               </p>
-              <span style={{ fontSize: '10px', color: '#64748b' }}>(Sobre notas finales registradas)</span>
+              <span style={{ fontSize: '10px', color: '#64748b' }}>
+                (Sobre {informeCursoStats.totalNotasFinales} notas finales registradas)
+              </span>
+            </div>
+          </div>
+
+          {/* Bloque de Cierre Anual / Memoria Institucional */}
+          <div
+            style={{
+              backgroundColor: '#0f172a',
+              padding: '18px',
+              borderRadius: '10px',
+              border: '1px solid #3b82f6'
+            }}
+          >
+            <h4 style={{ color: '#60a5fa', margin: '0 0 12px 0', fontSize: '15px' }}>
+              📑 Informe de Cierre Anual y Planificación
+            </h4>
+
+            <div
+              className="no-print"
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
+                gap: '10px',
+                marginBottom: '15px',
+                backgroundColor: '#1e293b',
+                padding: '12px',
+                borderRadius: '8px'
+              }}
+            >
+              <div>
+                <label
+                  style={{ fontSize: '11px', color: '#cbd5e1', display: 'block', marginBottom: '4px' }}
+                >
+                  Clases planificadas (año)
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  value={clasesPlanificadasPorCurso[cursoSeleccionado] ?? 100}
+                  onChange={(e) =>
+                    setClasesPlanificadasPorCurso((prev) => ({
+                      ...prev,
+                      [cursoSeleccionado]: e.target.value
+                    }))
+                  }
+                  style={{
+                    width: '100%',
+                    padding: '8px',
+                    borderRadius: '6px',
+                    backgroundColor: '#0f172a',
+                    color: '#fff',
+                    border: '1px solid #334155',
+                    fontSize: '13px'
+                  }}
+                />
+              </div>
+
+              <div>
+                <label
+                  style={{ fontSize: '11px', color: '#cbd5e1', display: 'block', marginBottom: '4px' }}
+                >
+                  Núcleos previstos
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  max="20"
+                  value={nucleosPrevistosPorCurso[cursoSeleccionado] ?? 6}
+                  onChange={(e) =>
+                    setNucleosPrevistosPorCurso((prev) => ({
+                      ...prev,
+                      [cursoSeleccionado]: e.target.value
+                    }))
+                  }
+                  style={{
+                    width: '100%',
+                    padding: '8px',
+                    borderRadius: '6px',
+                    backgroundColor: '#0f172a',
+                    color: '#fff',
+                    border: '1px solid #334155',
+                    fontSize: '13px'
+                  }}
+                />
+              </div>
+
+              <div>
+                <label
+                  style={{ fontSize: '11px', color: '#cbd5e1', display: 'block', marginBottom: '4px' }}
+                >
+                  Núcleos desarrollados (auto: {informeCursoStats.nucleosDesarrolladosDetectados})
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  max="20"
+                  placeholder={String(informeCursoStats.nucleosDesarrolladosDetectados)}
+                  value={ajusteNucleosPorCurso[cursoSeleccionado] ?? ''}
+                  onChange={(e) =>
+                    setAjusteNucleosPorCurso((prev) => ({
+                      ...prev,
+                      [cursoSeleccionado]: e.target.value
+                    }))
+                  }
+                  style={{
+                    width: '100%',
+                    padding: '8px',
+                    borderRadius: '6px',
+                    backgroundColor: '#0f172a',
+                    color: '#fff',
+                    border: '1px solid #334155',
+                    fontSize: '13px'
+                  }}
+                />
+              </div>
+            </div>
+
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+                gap: '10px',
+                marginBottom: '15px',
+                fontSize: '13px'
+              }}
+            >
+              <div
+                style={{
+                  backgroundColor: '#1e293b',
+                  padding: '10px 12px',
+                  borderRadius: '8px',
+                  border: '1px solid #334155'
+                }}
+              >
+                <div style={{ color: '#94a3b8', fontSize: '11px' }}>Clases planificadas</div>
+                <div style={{ fontWeight: 'bold', fontSize: '16px' }}>{clasesPlanificadasVal}</div>
+              </div>
+              <div
+                style={{
+                  backgroundColor: '#1e293b',
+                  padding: '10px 12px',
+                  borderRadius: '8px',
+                  border: '1px solid #334155'
+                }}
+              >
+                <div style={{ color: '#94a3b8', fontSize: '11px' }}>Clases desarrolladas</div>
+                <div style={{ fontWeight: 'bold', fontSize: '16px', color: '#86efac' }}>
+                  {clasesDesarrolladasVal}
+                </div>
+              </div>
+              <div
+                style={{
+                  backgroundColor: '#1e293b',
+                  padding: '10px 12px',
+                  borderRadius: '8px',
+                  border: '1px solid #334155'
+                }}
+              >
+                <div style={{ color: '#94a3b8', fontSize: '11px' }}>
+                  Porcentaje de clases desarrolladas
+                </div>
+                <div style={{ fontWeight: 'bold', fontSize: '16px', color: '#60a5fa' }}>
+                  {pctClasesDesarrolladas}%
+                </div>
+              </div>
+            </div>
+
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
+                gap: '10px',
+                marginBottom: '15px',
+                fontSize: '13px'
+              }}
+            >
+              <div
+                style={{
+                  backgroundColor: '#1e293b',
+                  padding: '10px 12px',
+                  borderRadius: '8px',
+                  border: '1px solid #334155'
+                }}
+              >
+                <div style={{ color: '#94a3b8', fontSize: '11px' }}>
+                  Núcleos de aprendizaje previstos
+                </div>
+                <div style={{ fontWeight: 'bold', fontSize: '16px' }}>{nucleosPrevistosVal}</div>
+              </div>
+              <div
+                style={{
+                  backgroundColor: '#1e293b',
+                  padding: '10px 12px',
+                  borderRadius: '8px',
+                  border: '1px solid #334155'
+                }}
+              >
+                <div style={{ color: '#94a3b8', fontSize: '11px' }}>Núcleos desarrollados</div>
+                <div style={{ fontWeight: 'bold', fontSize: '16px', color: '#86efac' }}>
+                  {nucleosDesarrolladosVal}
+                </div>
+              </div>
+              <div
+                style={{
+                  backgroundColor: '#1e293b',
+                  padding: '10px 12px',
+                  borderRadius: '8px',
+                  border: '1px solid #334155'
+                }}
+              >
+                <div style={{ color: '#94a3b8', fontSize: '11px' }}>
+                  Porcentaje de aprendizajes desarrollados
+                </div>
+                <div style={{ fontWeight: 'bold', fontSize: '16px', color: '#60a5fa' }}>
+                  {pctAprendizajesDesarrollados}%
+                </div>
+              </div>
+            </div>
+
+            <div style={{ marginBottom: '14px' }}>
+              <label
+                style={{ fontSize: '12px', color: '#cbd5e1', display: 'block', marginBottom: '6px' }}
+              >
+                Observaciones:
+              </label>
+              <textarea
+                value={observacionesCierreVal}
+                onChange={(e) =>
+                  setObservacionesCierrePorCurso((prev) => ({
+                    ...prev,
+                    [cursoSeleccionado]: e.target.value
+                  }))
+                }
+                placeholder="Observaciones finales del ciclo, contenidos pendientes o seguimiento institucional..."
+                style={{
+                  width: '100%',
+                  minHeight: '65px',
+                  padding: '10px',
+                  borderRadius: '6px',
+                  backgroundColor: '#1e293b',
+                  color: '#fff',
+                  border: '1px solid #334155',
+                  fontSize: '13px'
+                }}
+              />
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'flex-end',
+                flexWrap: 'wrap',
+                gap: '20px',
+                paddingTop: '12px',
+                borderTop: '1px dashed #334155',
+                fontSize: '13px',
+                color: '#cbd5e1'
+              }}
+            >
+              <div>
+                <strong>Firma del docente:</strong>{' '}
+                <span>{perfil?.nombre_completo || '_________________________'}</span>
+              </div>
+              <div>
+                <strong>Fecha:</strong> <span>{fecha}</span>
+              </div>
             </div>
           </div>
         </div>
       )}
 
       {pestaña === 'gestion' && (
-        <div style={{ backgroundColor: '#1e293b', padding: '20px', borderRadius: '10px', border: '1px solid #334155' }}>
-          <h3 style={{ color: '#60a5fa', marginBottom: '15px' }}>⚙️ Gestión de Cursos y Alumnos</h3>
-          <div style={{ marginBottom: '20px', backgroundColor: '#0f172a', padding: '15px', borderRadius: '8px' }}>
+        <div
+          style={{
+            backgroundColor: '#1e293b',
+            padding: '20px',
+            borderRadius: '10px',
+            border: '1px solid #334155'
+          }}
+        >
+          <h3 style={{ color: '#60a5fa', marginBottom: '15px' }}>
+            ⚙️ Gestión de Cursos y Alumnos
+          </h3>
+          <div
+            style={{
+              marginBottom: '20px',
+              backgroundColor: '#0f172a',
+              padding: '15px',
+              borderRadius: '8px'
+            }}
+          >
             <h4 style={{ color: '#cbd5e1', marginBottom: '8px' }}>Crear Nuevo Curso (Max 20)</h4>
             <div style={{ display: 'flex', gap: '8px' }}>
-              <input type="text" value={nuevoCursoNombre} onChange={(e) => setNuevoCursoNombre(e.target.value)} placeholder="Ej: 4° B" style={{ flex: 1, padding: '10px', borderRadius: '6px', backgroundColor: '#1e293b', color: '#fff', border: '1px solid #334155' }} />
-              <button onClick={crearCurso} style={{ padding: '10px 16px', backgroundColor: '#16a34a', color: '#fff', border: 'none', borderRadius: '6px', fontWeight: 'bold', cursor: 'pointer' }}>Guardar</button>
+              <input
+                type="text"
+                value={nuevoCursoNombre}
+                onChange={(e) => setNuevoCursoNombre(e.target.value)}
+                placeholder="Ej: 4° B"
+                style={{
+                  flex: 1,
+                  padding: '10px',
+                  borderRadius: '6px',
+                  backgroundColor: '#1e293b',
+                  color: '#fff',
+                  border: '1px solid #334155'
+                }}
+              />
+              <button
+                onClick={crearCurso}
+                style={{
+                  padding: '10px 16px',
+                  backgroundColor: '#16a34a',
+                  color: '#fff',
+                  border: 'none',
+                  borderRadius: '6px',
+                  fontWeight: 'bold',
+                  cursor: 'pointer'
+                }}
+              >
+                Guardar
+              </button>
             </div>
             {cursoSeleccionado && (
-              <button onClick={() => eliminarCurso(cursoSeleccionado)} style={{ marginTop: '10px', padding: '6px 12px', backgroundColor: '#dc2626', color: '#fff', border: 'none', borderRadius: '4px', fontSize: '12px', cursor: 'pointer' }}>
+              <button
+                onClick={() => eliminarCurso(cursoSeleccionado)}
+                style={{
+                  marginTop: '10px',
+                  padding: '6px 12px',
+                  backgroundColor: '#dc2626',
+                  color: '#fff',
+                  border: 'none',
+                  borderRadius: '4px',
+                  fontSize: '12px',
+                  cursor: 'pointer'
+                }}
+              >
                 🗑️ Eliminar Curso Seleccionado
               </button>
             )}
@@ -1154,27 +3297,139 @@ export default function Home() {
 
           {cursoSeleccionado && (
             <>
-              <div style={{ marginBottom: '20px', backgroundColor: '#0f172a', padding: '15px', borderRadius: '8px' }}>
-                <h4 style={{ color: '#cbd5e1', marginBottom: '8px' }}>Agregar Alumno Individual (Max 60)</h4>
+              <div
+                style={{
+                  marginBottom: '20px',
+                  backgroundColor: '#0f172a',
+                  padding: '15px',
+                  borderRadius: '8px'
+                }}
+              >
+                <h4 style={{ color: '#cbd5e1', marginBottom: '8px' }}>
+                  Agregar Alumno Individual (Max 60)
+                </h4>
                 <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                  <input type="text" value={nuevoAlumnoApellido} onChange={(e) => setNuevoAlumnoApellido(e.target.value)} placeholder="Apellido" style={{ flex: 1, padding: '10px', borderRadius: '6px', backgroundColor: '#1e293b', color: '#fff', border: '1px solid #334155' }} />
-                  <input type="text" value={nuevoAlumnoNombre} onChange={(e) => setNuevoAlumnoNombre(e.target.value)} placeholder="Nombre" style={{ flex: 1, padding: '10px', borderRadius: '6px', backgroundColor: '#1e293b', color: '#fff', border: '1px solid #334155' }} />
-                  <button onClick={agregarAlumnoIndividual} style={{ padding: '10px 16px', backgroundColor: '#2563eb', color: '#fff', border: 'none', borderRadius: '6px', fontWeight: 'bold', cursor: 'pointer' }}>Agregar</button>
+                  <input
+                    type="text"
+                    value={nuevoAlumnoApellido}
+                    onChange={(e) => setNuevoAlumnoApellido(e.target.value)}
+                    placeholder="Apellido"
+                    style={{
+                      flex: 1,
+                      padding: '10px',
+                      borderRadius: '6px',
+                      backgroundColor: '#1e293b',
+                      color: '#fff',
+                      border: '1px solid #334155'
+                    }}
+                  />
+                  <input
+                    type="text"
+                    value={nuevoAlumnoNombre}
+                    onChange={(e) => setNuevoAlumnoNombre(e.target.value)}
+                    placeholder="Nombre"
+                    style={{
+                      flex: 1,
+                      padding: '10px',
+                      borderRadius: '6px',
+                      backgroundColor: '#1e293b',
+                      color: '#fff',
+                      border: '1px solid #334155'
+                    }}
+                  />
+                  <button
+                    onClick={agregarAlumnoIndividual}
+                    style={{
+                      padding: '10px 16px',
+                      backgroundColor: '#2563eb',
+                      color: '#fff',
+                      border: 'none',
+                      borderRadius: '6px',
+                      fontWeight: 'bold',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Agregar
+                  </button>
                 </div>
               </div>
 
-              <div style={{ marginBottom: '20px', backgroundColor: '#0f172a', padding: '15px', borderRadius: '8px' }}>
-                <h4 style={{ color: '#cbd5e1', marginBottom: '8px' }}>📋 Carga Masiva (Excel/WhatsApp)</h4>
-                <textarea value={textoCargaMasiva} onChange={(e) => setTextoCargaMasiva(e.target.value)} placeholder="Pérez, Juan&#10;García, María" style={{ width: '100%', height: '80px', padding: '10px', borderRadius: '6px', backgroundColor: '#1e293b', color: '#fff', border: '1px solid #334155', marginBottom: '8px' }} />
-                <button onClick={procesarCargaMasiva} style={{ padding: '10px 16px', backgroundColor: '#16a34a', color: '#fff', border: 'none', borderRadius: '6px', fontWeight: 'bold', cursor: 'pointer' }}>Importar Lista Completa</button>
+              <div
+                style={{
+                  marginBottom: '20px',
+                  backgroundColor: '#0f172a',
+                  padding: '15px',
+                  borderRadius: '8px'
+                }}
+              >
+                <h4 style={{ color: '#cbd5e1', marginBottom: '8px' }}>
+                  📋 Carga Masiva (Excel/WhatsApp)
+                </h4>
+                <textarea
+                  value={textoCargaMasiva}
+                  onChange={(e) => setTextoCargaMasiva(e.target.value)}
+                  placeholder="Pérez, Juan&#10;García, María"
+                  style={{
+                    width: '100%',
+                    height: '80px',
+                    padding: '10px',
+                    borderRadius: '6px',
+                    backgroundColor: '#1e293b',
+                    color: '#fff',
+                    border: '1px solid #334155',
+                    marginBottom: '8px'
+                  }}
+                />
+                <button
+                  onClick={procesarCargaMasiva}
+                  style={{
+                    padding: '10px 16px',
+                    backgroundColor: '#16a34a',
+                    color: '#fff',
+                    border: 'none',
+                    borderRadius: '6px',
+                    fontWeight: 'bold',
+                    cursor: 'pointer'
+                  }}
+                >
+                  Importar Lista Completa
+                </button>
               </div>
 
-              <h4 style={{ color: '#93c5fd', marginBottom: '10px' }}>Alumnos en este curso ({alumnos.length}/60):</h4>
+              <h4 style={{ color: '#93c5fd', marginBottom: '10px' }}>
+                Alumnos en este curso ({alumnos.length}/60):
+              </h4>
               <ul style={{ listStyle: 'none', padding: 0 }}>
                 {alumnos.map((a) => (
-                  <li key={a.id} style={{ padding: '10px', marginBottom: '6px', backgroundColor: '#0f172a', borderRadius: '6px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span>{a.apellido}, {a.nombre}</span>
-                    <button onClick={() => eliminarAlumno(a.id)} style={{ padding: '4px 8px', backgroundColor: '#dc2626', color: '#fff', border: 'none', borderRadius: '4px', fontSize: '11px', cursor: 'pointer' }}>Eliminar</button>
+                  <li
+                    key={a.id}
+                    style={{
+                      padding: '10px',
+                      marginBottom: '6px',
+                      backgroundColor: '#0f172a',
+                      borderRadius: '6px',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center'
+                    }}
+                  >
+                    <span>
+                      {a.apellido}, {a.nombre}
+                    </span>
+                    <button
+                      onClick={() => eliminarAlumno(a.id)}
+                      style={{
+                        padding: '4px 8px',
+                        backgroundColor: '#dc2626',
+                        color: '#fff',
+                        border: 'none',
+                        borderRadius: '4px',
+                        fontSize: '11px',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      Eliminar
+                    </button>
                   </li>
                 ))}
               </ul>
@@ -1184,28 +3439,101 @@ export default function Home() {
       )}
 
       {pestaña === 'adminPanel' && perfil?.rol === 'admin' && (
-        <div style={{ backgroundColor: '#1e293b', padding: '20px', borderRadius: '10px', border: '1px solid #16a34a' }}>
-          <h3 style={{ color: '#4ade80', marginBottom: '15px' }}>👑 Panel de Control del Administrador</h3>
-          <div style={{ marginBottom: '20px', backgroundColor: '#0f172a', padding: '15px', borderRadius: '8px' }}>
+        <div
+          style={{
+            backgroundColor: '#1e293b',
+            padding: '20px',
+            borderRadius: '10px',
+            border: '1px solid #16a34a'
+          }}
+        >
+          <h3 style={{ color: '#4ade80', marginBottom: '15px' }}>
+            👑 Panel de Control del Administrador
+          </h3>
+          <div
+            style={{
+              marginBottom: '20px',
+              backgroundColor: '#0f172a',
+              padding: '15px',
+              borderRadius: '8px'
+            }}
+          >
             <h4 style={{ color: '#cbd5e1', marginBottom: '8px' }}>📢 Publicar Aviso Global</h4>
             <div style={{ display: 'flex', gap: '8px' }}>
-              <input type="text" value={nuevoAnuncioAdmin} onChange={(e) => setNuevoAnuncioAdmin(e.target.value)} placeholder="Aviso..." style={{ flex: 1, padding: '10px', borderRadius: '6px', backgroundColor: '#1e293b', color: '#fff', border: '1px solid #334155' }} />
-              <button onClick={publicarAnuncioAdmin} style={{ padding: '10px 16px', backgroundColor: '#2563eb', color: '#fff', border: 'none', borderRadius: '6px', fontWeight: 'bold', cursor: 'pointer' }}>Publicar</button>
+              <input
+                type="text"
+                value={nuevoAnuncioAdmin}
+                onChange={(e) => setNuevoAnuncioAdmin(e.target.value)}
+                placeholder="Aviso..."
+                style={{
+                  flex: 1,
+                  padding: '10px',
+                  borderRadius: '6px',
+                  backgroundColor: '#1e293b',
+                  color: '#fff',
+                  border: '1px solid #334155'
+                }}
+              />
+              <button
+                onClick={publicarAnuncioAdmin}
+                style={{
+                  padding: '10px 16px',
+                  backgroundColor: '#2563eb',
+                  color: '#fff',
+                  border: 'none',
+                  borderRadius: '6px',
+                  fontWeight: 'bold',
+                  cursor: 'pointer'
+                }}
+              >
+                Publicar
+              </button>
             </div>
           </div>
 
           <h4 style={{ color: '#cbd5e1', marginBottom: '10px' }}>Profesores Registrados:</h4>
           <ul style={{ listStyle: 'none', padding: 0 }}>
             {listaProfesAdmin.map((p) => (
-              <li key={p.id} style={{ padding: '12px', marginBottom: '8px', backgroundColor: '#0f172a', borderRadius: '8px', border: '1px solid #334155' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <li
+                key={p.id}
+                style={{
+                  padding: '12px',
+                  marginBottom: '8px',
+                  backgroundColor: '#0f172a',
+                  borderRadius: '8px',
+                  border: '1px solid #334155'
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center'
+                  }}
+                >
                   <div>
                     <strong>{p.nombre_completo || 'Profe'}</strong> ({p.rol})
                     <br />
-                    <span style={{ fontSize: '12px', color: '#94a3b8' }}>Vence el: {p.vence_el || 'Sin fecha'}</span>
+                    <span style={{ fontSize: '12px', color: '#94a3b8' }}>
+                      Vence el: {p.vence_el || 'Sin fecha'}
+                    </span>
                   </div>
                   {p.rol !== 'admin' && (
-                    <button onClick={() => extenderSuscripcionAdmin(p.id, 30)} style={{ padding: '6px 12px', backgroundColor: '#16a34a', color: '#fff', border: 'none', borderRadius: '6px', fontWeight: 'bold', fontSize: '12px', cursor: 'pointer' }}>+30 Días</button>
+                    <button
+                      onClick={() => extenderSuscripcionAdmin(p.id, 30)}
+                      style={{
+                        padding: '6px 12px',
+                        backgroundColor: '#16a34a',
+                        color: '#fff',
+                        border: 'none',
+                        borderRadius: '6px',
+                        fontWeight: 'bold',
+                        fontSize: '12px',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      +30 Días
+                    </button>
                   )}
                 </div>
               </li>
@@ -1213,7 +3541,6 @@ export default function Home() {
           </ul>
         </div>
       )}
-
     </div>
   )
 }
