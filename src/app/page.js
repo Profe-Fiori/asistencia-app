@@ -61,6 +61,7 @@ export default function Home() {
   const [anuncioActivo, setAnuncioActivo] = useState('')
   const [nuevoAnuncioAdmin, setNuevoAnuncioAdmin] = useState('')
   const [listaProfesAdmin, setListaProfesAdmin] = useState([])
+  const [fechasManualesAdmin, setFechasManualesAdmin] = useState({})
 
   // Estados para Agenda y Campanita
   const [agendaEventos, setAgendaEventos] = useState([])
@@ -78,6 +79,13 @@ export default function Home() {
 
   const logoSrc = '/icon.png'
   const MI_WHATSAPP = '5493516826342'
+
+  const formatearFechaISO = (dateObj) => {
+    const y = dateObj.getFullYear()
+    const m = String(dateObj.getMonth() + 1).padStart(2, '0')
+    const d = String(dateObj.getDate()).padStart(2, '0')
+    return `${y}-${m}-${d}`
+  }
 
   useEffect(() => {
     async function verificarSesion() {
@@ -105,14 +113,24 @@ export default function Home() {
     return () => authListener.subscription.unsubscribe()
   }, [])
 
-  const cargarPerfil = async (userObj, nombreForzado = '') => {
+  const cargarPerfil = async (userObj, nombreForzado = '', esRegistroNuevo = false) => {
     const uid = typeof userObj === 'string' ? userObj : userObj?.id
     const emailUser = typeof userObj === 'object' ? userObj?.email : ''
     if (!uid) return
 
     const { data } = await supabase.from('perfiles').select('*').eq('id', uid).single()
     if (data) {
-      setPerfil(data)
+      let perfilFinal = data
+      if (nombreForzado && (!data.nombre_completo || data.nombre_completo.trim() === '')) {
+        const { data: act } = await supabase
+          .from('perfiles')
+          .update({ nombre_completo: nombreForzado })
+          .eq('id', uid)
+          .select()
+          .single()
+        if (act) perfilFinal = act
+      }
+      setPerfil(perfilFinal)
     } else {
       const nombreBase =
         nombreForzado ||
@@ -121,8 +139,8 @@ export default function Home() {
         id: uid,
         nombre_completo: nombreBase,
         rol: 'profe',
-        estado_suscripcion: 'activo',
-        vence_el: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]
+        estado_suscripcion: esRegistroNuevo ? 'pendiente' : 'activo',
+        vence_el: esRegistroNuevo ? null : formatearFechaISO(new Date(Date.now() + 15 * 24 * 60 * 60 * 1000))
       }
       const { data: creado } = await supabase
         .from('perfiles')
@@ -170,14 +188,14 @@ export default function Home() {
               id: data.user.id,
               nombre_completo: nombreLimpio,
               rol: 'profe',
-              estado_suscripcion: 'activo',
-              vence_el: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]
+              estado_suscripcion: 'pendiente',
+              vence_el: null
             }
           ],
           { onConflict: 'id' }
         )
-        await cargarPerfil(data.user, nombreLimpio)
-        alert('¡Cuenta creada con éxito!')
+        await cargarPerfil(data.user, nombreLimpio, true)
+        alert('¡Gracias por sumarte! Tu cuenta quedó registrada y pendiente de aprobación.')
       }
     }
   }
@@ -472,12 +490,12 @@ export default function Home() {
     }
   }
 
-  const hoyStr = new Date().toISOString().split('T')[0]
+  const hoyStr = formatearFechaISO(new Date())
   const eventosPendientes = agendaEventos.filter((ev) => ev.fecha >= hoyStr)
 
   const calcularDiasFaltantes = (fechaEv) => {
-    const fHoy = new Date(hoyStr)
-    const fEv = new Date(fechaEv)
+    const fHoy = new Date(hoyStr + 'T00:00:00')
+    const fEv = new Date(fechaEv + 'T00:00:00')
     const diff = Math.ceil((fEv - fHoy) / (1000 * 60 * 60 * 24))
     if (diff === 0) return '¡HOY!'
     if (diff === 1) return 'Mañana'
@@ -506,32 +524,84 @@ export default function Home() {
   }, [pestaña, alumnoInformeId])
 
   useEffect(() => {
-    if (perfil?.rol === 'admin' && pestaña === 'adminPanel') {
+    if (perfil?.rol === 'admin') {
       cargarProfesAdmin()
     }
   }, [pestaña, perfil])
 
   const cargarProfesAdmin = async () => {
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from('perfiles')
       .select('*')
       .order('created_at', { ascending: false })
-    if (data) setListaProfesAdmin(data)
+    if (!error && data) {
+      setListaProfesAdmin(data)
+      setFechasManualesAdmin((prev) => {
+        const copia = { ...prev }
+        data.forEach((p) => {
+          if (p.vence_el && !copia[p.id]) copia[p.id] = p.vence_el
+        })
+        return copia
+      })
+    }
+  }
+
+  const aprobarPrueba15DiasAdmin = async (id) => {
+    const fechaInicio = new Date()
+    fechaInicio.setDate(fechaInicio.getDate() + 15)
+    const nuevaFecha = formatearFechaISO(fechaInicio)
+
+    const { error } = await supabase
+      .from('perfiles')
+      .update({ estado_suscripcion: 'activo', vence_el: nuevaFecha })
+      .eq('id', id)
+
+    if (error) {
+      alert('Error al aprobar: ' + error.message)
+    } else {
+      alert(`¡Cuenta aprobada! Comenzó su prueba gratuita de 15 días (vence el ${nuevaFecha}).`)
+      cargarProfesAdmin()
+    }
   }
 
   const extenderSuscripcionAdmin = async (id, dias) => {
     const { data: p } = await supabase.from('perfiles').select('vence_el').eq('id', id).single()
-    const fechaBase =
-      p?.vence_el && new Date(p.vence_el) > new Date() ? new Date(p.vence_el) : new Date()
+    const hoyDate = new Date(hoyStr + 'T00:00:00')
+    const venceActual = p?.vence_el ? new Date(p.vence_el + 'T00:00:00') : null
+    const fechaBase = venceActual && venceActual >= hoyDate ? venceActual : hoyDate
     fechaBase.setDate(fechaBase.getDate() + dias)
-    const nuevaFecha = fechaBase.toISOString().split('T')[0]
+    const nuevaFecha = formatearFechaISO(fechaBase)
 
-    await supabase
+    const { error } = await supabase
       .from('perfiles')
       .update({ vence_el: nuevaFecha, estado_suscripcion: 'activo' })
       .eq('id', id)
-    alert(`Suscripción extendida ${dias} días`)
-    cargarProfesAdmin()
+
+    if (error) {
+      alert('Error al actualizar: ' + error.message)
+    } else {
+      alert(`Se agregaron ${dias} días. Nueva fecha de vencimiento: ${nuevaFecha}`)
+      cargarProfesAdmin()
+    }
+  }
+
+  const guardarFechaManualAdmin = async (id) => {
+    const fechaElegida = fechasManualesAdmin[id]
+    if (!fechaElegida) {
+      alert('Seleccioná una fecha en el calendario primero.')
+      return
+    }
+    const { error } = await supabase
+      .from('perfiles')
+      .update({ vence_el: fechaElegida, estado_suscripcion: 'activo' })
+      .eq('id', id)
+
+    if (error) {
+      alert('Error al guardar fecha: ' + error.message)
+    } else {
+      alert(`Fecha de finalización actualizada al ${fechaElegida}.`)
+      cargarProfesAdmin()
+    }
   }
 
   const publicarAnuncioAdmin = async () => {
@@ -829,6 +899,14 @@ export default function Home() {
   const nombreCursoActual =
     cursos.find((c) => String(c.id) === String(cursoSeleccionado))?.nombre || 'Curso'
 
+  const nombreVisibleDocente =
+    (perfil?.nombre_completo && perfil.nombre_completo.trim()) ||
+    (usuario?.email ? usuario.email.split('@')[0] : 'Docente')
+
+  const pendientesAprobacionAdmin = listaProfesAdmin.filter(
+    (p) => p.rol !== 'admin' && p.estado_suscripcion === 'pendiente'
+  )
+
   if (cargandoSesion) {
     return (
       <div
@@ -875,10 +953,10 @@ export default function Home() {
           }}
         />
         <h1 style={{ fontSize: '24px', fontWeight: 'bold', marginBottom: '5px' }}>
-          PROFESOR FIORI NICOLAS
+          GESTIÓN PARA PROFESORES
         </h1>
         <p style={{ color: '#94a3b8', fontSize: '13px', marginBottom: '25px' }}>
-          Gestión para Profesores
+          Incluí una prueba gratuita inicial de 15 días al aprobar tu cuenta
         </p>
 
         <form
@@ -897,13 +975,15 @@ export default function Home() {
         >
           {modoAuth === 'registro' && (
             <div>
-              <label style={{ fontSize: '12px', color: '#cbd5e1' }}>Nombre y Apellido</label>
+              <label style={{ fontSize: '12px', color: '#cbd5e1' }}>
+                ¿Cómo querés figurar en el sistema? (Nombre / Apodo)
+              </label>
               <input
                 type="text"
                 required
                 value={nombreInput}
                 onChange={(e) => setNombreInput(e.target.value)}
-                placeholder="Ej: Nicolás Fiori"
+                placeholder="Ej: Profe Lucía Gómez"
                 style={{
                   width: '100%',
                   padding: '10px',
@@ -991,9 +1071,73 @@ export default function Home() {
     )
   }
 
+  const cuentaPendiente =
+    perfil?.rol !== 'admin' && perfil?.estado_suscripcion === 'pendiente'
+
+  if (cuentaPendiente) {
+    return (
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          minHeight: '100vh',
+          backgroundColor: '#0f172a',
+          color: '#ffffff',
+          padding: '20px',
+          textAlign: 'center',
+          fontFamily: 'sans-serif'
+        }}
+      >
+        <h2 style={{ color: '#93c5fd', fontSize: '24px', marginBottom: '12px' }}>
+          ⏳ Cuenta Pendiente de Aprobación
+        </h2>
+        <p style={{ color: '#e2e8f0', maxWidth: '430px', lineHeight: '1.5', marginBottom: '22px' }}>
+          ¡Gracias por sumarte al servicio, <strong>{nombreVisibleDocente}</strong>! Tu cuenta ya
+          está registrada y aguarda la aprobación del administrador para dar inicio a tu prueba
+          gratuita de <strong>15 días</strong>.
+        </p>
+        <a
+          href={`https://wa.me/${MI_WHATSAPP}?text=${encodeURIComponent(
+            `Hola, me registré como ${nombreVisibleDocente} (${usuario.email}) y solicito la aprobación para iniciar mi prueba gratuita de 15 días.`
+          )}`}
+          target="_blank"
+          rel="noreferrer"
+          style={{
+            padding: '14px 24px',
+            backgroundColor: '#16a34a',
+            color: '#fff',
+            fontWeight: 'bold',
+            borderRadius: '8px',
+            textDecoration: 'none',
+            fontSize: '15px'
+          }}
+        >
+          💬 Contactar por WhatsApp
+        </a>
+        <button
+          onClick={cerrarSesion}
+          style={{
+            marginTop: '20px',
+            background: 'none',
+            border: 'none',
+            color: '#94a3b8',
+            cursor: 'pointer'
+          }}
+        >
+          Cerrar Sesión
+        </button>
+      </div>
+    )
+  }
+
   const diasRestantes = perfil?.vence_el
-    ? Math.ceil((new Date(perfil.vence_el) - new Date()) / (1000 * 60 * 60 * 24))
-    : 30
+    ? Math.ceil(
+        (new Date(perfil.vence_el + 'T23:59:59') - new Date(hoyStr + 'T00:00:00')) /
+          (1000 * 60 * 60 * 24)
+      )
+    : 0
   const suscripcionVencida = diasRestantes <= 0 && perfil?.rol !== 'admin'
 
   if (suscripcionVencida) {
@@ -1012,15 +1156,19 @@ export default function Home() {
           fontFamily: 'sans-serif'
         }}
       >
-        <h2 style={{ color: '#fca5a5', fontSize: '24px', marginBottom: '10px' }}>
-          ⚠️ Suscripción Vencida
+        <h2 style={{ color: '#fca5a5', fontSize: '24px', marginBottom: '12px' }}>
+          ⚠️ Período de Prueba Finalizado
         </h2>
-        <p style={{ color: '#cbd5e1', maxWidth: '400px', marginBottom: '20px' }}>
-          Hola <strong>{perfil?.nombre_completo}</strong>. Tu suscripción ha caducado. Envía tu
-          comprobante de pago para renovar el servicio.
+        <p style={{ color: '#e2e8f0', maxWidth: '440px', lineHeight: '1.5', marginBottom: '22px' }}>
+          ¡Gracias por sumarte al servicio, <strong>{nombreVisibleDocente}</strong>! Tu período de
+          prueba gratuito de 15 días ha finalizado. Si querés continuar usando la aplicación con un{' '}
+          <strong>plan mensual o anual</strong>, comunicate por WhatsApp y coordinamos la
+          activación.
         </p>
         <a
-          href={`https://wa.me/${MI_WHATSAPP}?text=Hola%20Profe,%20te%20envío%20el%20comprobante%20de%20pago.`}
+          href={`https://wa.me/${MI_WHATSAPP}?text=${encodeURIComponent(
+            `Hola, soy ${nombreVisibleDocente} (${usuario.email}). Finalizó mi prueba y quiero consultar por el plan mensual o anual.`
+          )}`}
           target="_blank"
           rel="noreferrer"
           style={{
@@ -1030,10 +1178,10 @@ export default function Home() {
             fontWeight: 'bold',
             borderRadius: '8px',
             textDecoration: 'none',
-            fontSize: '16px'
+            fontSize: '15px'
           }}
         >
-          📱 Enviar Comprobante por WhatsApp
+          💬 Consultar Plan Mensual / Anual por WhatsApp
         </a>
         <button
           onClick={cerrarSesion}
@@ -1095,6 +1243,46 @@ export default function Home() {
         </div>
       )}
 
+      {perfil?.rol === 'admin' && pendientesAprobacionAdmin.length > 0 && (
+        <div
+          className="no-print"
+          style={{
+            backgroundColor: '#14532d',
+            color: '#bbf7d0',
+            padding: '10px 15px',
+            borderRadius: '8px',
+            marginBottom: '15px',
+            fontSize: '13px',
+            border: '1px solid #22c55e',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '8px'
+          }}
+        >
+          <span>
+            🆕 Tenés <strong>{pendientesAprobacionAdmin.length}</strong> docente(s) esperando
+            aprobación para iniciar los 15 días de prueba.
+          </span>
+          <button
+            onClick={() => setPestaña('adminPanel')}
+            style={{
+              padding: '5px 12px',
+              backgroundColor: '#22c55e',
+              color: '#052e16',
+              border: 'none',
+              borderRadius: '6px',
+              fontWeight: 'bold',
+              fontSize: '12px',
+              cursor: 'pointer'
+            }}
+          >
+            Ver en Admin
+          </button>
+        </div>
+      )}
+
       {diasRestantes <= 5 && perfil?.rol !== 'admin' && (
         <div
           style={{
@@ -1106,12 +1294,19 @@ export default function Home() {
             fontSize: '13px',
             display: 'flex',
             justifyContent: 'space-between',
-            alignItems: 'center'
+            alignItems: 'center',
+            gap: '8px',
+            flexWrap: 'wrap'
           }}
         >
-          <span>⏰ Tu suscripción vence en {diasRestantes} días.</span>
+          <span>
+            ⏰ Tu prueba/suscripción vence en {diasRestantes} día(s). Para continuar consultá por
+            plan mensual o anual.
+          </span>
           <a
-            href={`https://wa.me/${MI_WHATSAPP}?text=Hola,%20quiero%20renovar%20mi%20suscripción.`}
+            href={`https://wa.me/${MI_WHATSAPP}?text=${encodeURIComponent(
+              `Hola, soy ${nombreVisibleDocente}. Mi acceso vence pronto y quiero consultar por el plan mensual o anual.`
+            )}`}
             target="_blank"
             rel="noreferrer"
             style={{
@@ -1124,7 +1319,7 @@ export default function Home() {
               textDecoration: 'none'
             }}
           >
-            Renovar WhatsApp
+            Consultar WhatsApp
           </a>
         </div>
       )}
@@ -1137,12 +1332,14 @@ export default function Home() {
           marginBottom: '20px',
           borderBottom: '2px solid #2563eb',
           paddingBottom: '12px',
-          position: 'relative'
+          position: 'relative',
+          gap: '10px',
+          flexWrap: 'wrap'
         }}
       >
         <div>
           <h1 style={{ color: '#ffffff', fontWeight: 'bold', fontSize: '16px', margin: 0 }}>
-            PROFESOR FIORI NICOLAS
+            {nombreVisibleDocente}
           </h1>
           <span style={{ color: '#94a3b8', fontSize: '12px' }}>
             {usuario.email} {perfil?.rol === 'admin' && '👑 (ADMIN)'}
@@ -1187,7 +1384,9 @@ export default function Home() {
           </button>
 
           <a
-            href={`https://wa.me/${MI_WHATSAPP}?text=Hola,%20necesito%20soporte%20con%20la%20app.`}
+            href={`https://wa.me/${MI_WHATSAPP}?text=${encodeURIComponent(
+              `Hola, soy ${nombreVisibleDocente}. Necesito soporte con la app.`
+            )}`}
             target="_blank"
             rel="noreferrer"
             style={{
@@ -1544,7 +1743,7 @@ export default function Home() {
               flex: 1
             }}
           >
-            👑 Admin
+            👑 Admin{pendientesAprobacionAdmin.length > 0 ? ` (${pendientesAprobacionAdmin.length})` : ''}
           </button>
         )}
       </div>
@@ -3258,8 +3457,7 @@ export default function Home() {
               }}
             >
               <div>
-                <strong>Firma del docente:</strong>{' '}
-                <span>{perfil?.nombre_completo || '_________________________'}</span>
+                <strong>Firma del docente:</strong> <span>{nombreVisibleDocente}</span>
               </div>
               <div>
                 <strong>Fecha:</strong> <span>{fecha}</span>
@@ -3494,6 +3692,7 @@ export default function Home() {
           <h3 style={{ color: '#4ade80', marginBottom: '15px' }}>
             👑 Panel de Control del Administrador
           </h3>
+
           <div
             style={{
               marginBottom: '20px',
@@ -3535,6 +3734,58 @@ export default function Home() {
             </div>
           </div>
 
+          <h4 style={{ color: '#fde047', marginBottom: '10px' }}>
+            ⏳ Pendientes de Aprobación ({pendientesAprobacionAdmin.length}):
+          </h4>
+          {pendientesAprobacionAdmin.length === 0 ? (
+            <p style={{ color: '#94a3b8', fontSize: '13px', marginBottom: '20px' }}>
+              No hay solicitudes pendientes en este momento.
+            </p>
+          ) : (
+            <ul style={{ listStyle: 'none', padding: 0, marginBottom: '20px' }}>
+              {pendientesAprobacionAdmin.map((p) => (
+                <li
+                  key={p.id}
+                  style={{
+                    padding: '12px',
+                    marginBottom: '8px',
+                    backgroundColor: '#0f172a',
+                    borderRadius: '8px',
+                    border: '1px solid #eab308',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: '10px'
+                  }}
+                >
+                  <div>
+                    <strong>{p.nombre_completo || 'Profe'}</strong>
+                    <br />
+                    <span style={{ fontSize: '12px', color: '#fde047' }}>
+                      Estado: Pendiente de aprobación
+                    </span>
+                  </div>
+                  <button
+                    onClick={() => aprobarPrueba15DiasAdmin(p.id)}
+                    style={{
+                      padding: '8px 14px',
+                      backgroundColor: '#16a34a',
+                      color: '#fff',
+                      border: 'none',
+                      borderRadius: '6px',
+                      fontWeight: 'bold',
+                      fontSize: '12px',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    ✅ Aprobar (15 Días Gratis)
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+
           <h4 style={{ color: '#cbd5e1', marginBottom: '10px' }}>Profesores Registrados:</h4>
           <ul style={{ listStyle: 'none', padding: 0 }}>
             {listaProfesAdmin.map((p) => (
@@ -3552,34 +3803,103 @@ export default function Home() {
                   style={{
                     display: 'flex',
                     justifyContent: 'space-between',
-                    alignItems: 'center'
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: '10px',
+                    marginBottom: p.rol !== 'admin' ? '10px' : 0
                   }}
                 >
                   <div>
                     <strong>{p.nombre_completo || 'Profe'}</strong> ({p.rol})
                     <br />
                     <span style={{ fontSize: '12px', color: '#94a3b8' }}>
-                      Vence el: {p.vence_el || 'Sin fecha'}
+                      Estado: {p.estado_suscripcion || 'activo'} | Vence el:{' '}
+                      {p.vence_el || 'Sin fecha'}
                     </span>
                   </div>
                   {p.rol !== 'admin' && (
-                    <button
-                      onClick={() => extenderSuscripcionAdmin(p.id, 30)}
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                      <button
+                        onClick={() => extenderSuscripcionAdmin(p.id, 15)}
+                        style={{
+                          padding: '6px 10px',
+                          backgroundColor: '#16a34a',
+                          color: '#fff',
+                          border: 'none',
+                          borderRadius: '6px',
+                          fontWeight: 'bold',
+                          fontSize: '11px',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        +15 Días
+                      </button>
+                      <button
+                        onClick={() => extenderSuscripcionAdmin(p.id, 30)}
+                        style={{
+                          padding: '6px 10px',
+                          backgroundColor: '#2563eb',
+                          color: '#fff',
+                          border: 'none',
+                          borderRadius: '6px',
+                          fontWeight: 'bold',
+                          fontSize: '11px',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        +30 Días
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {p.rol !== 'admin' && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      gap: '8px',
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                      paddingTop: '8px',
+                      borderTop: '1px solid #1e293b'
+                    }}
+                  >
+                    <label style={{ fontSize: '11px', color: '#cbd5e1' }}>Fecha exacta:</label>
+                    <input
+                      type="date"
+                      value={fechasManualesAdmin[p.id] ?? p.vence_el ?? ''}
+                      onChange={(e) =>
+                        setFechasManualesAdmin((prev) => ({
+                          ...prev,
+                          [p.id]: e.target.value
+                        }))
+                      }
                       style={{
-                        padding: '6px 12px',
-                        backgroundColor: '#16a34a',
+                        padding: '5px 8px',
+                        borderRadius: '6px',
+                        backgroundColor: '#1e293b',
+                        color: '#fff',
+                        border: '1px solid #334155',
+                        fontSize: '12px'
+                      }}
+                    />
+                    <button
+                      onClick={() => guardarFechaManualAdmin(p.id)}
+                      style={{
+                        padding: '5px 10px',
+                        backgroundColor: '#475569',
                         color: '#fff',
                         border: 'none',
                         borderRadius: '6px',
                         fontWeight: 'bold',
-                        fontSize: '12px',
+                        fontSize: '11px',
                         cursor: 'pointer'
                       }}
                     >
-                      +30 Días
+                      Aplicar Fecha
                     </button>
-                  )}
-                </div>
+                  </div>
+                )}
               </li>
             ))}
           </ul>
