@@ -84,7 +84,7 @@ export default function Home() {
       const { data: { session } } = await supabase.auth.getSession()
       if (session) {
         setUsuario(session.user)
-        await cargarPerfil(session.user.id)
+        await cargarPerfil(session.user)
       }
       setCargandoSesion(false)
     }
@@ -93,7 +93,7 @@ export default function Home() {
     const { data: authListener } = supabase.auth.onAuthStateChange(async (_event, session) => {
       if (session) {
         setUsuario(session.user)
-        await cargarPerfil(session.user.id)
+        await cargarPerfil(session.user)
       } else {
         setUsuario(null)
         setPerfil(null)
@@ -105,9 +105,32 @@ export default function Home() {
     return () => authListener.subscription.unsubscribe()
   }, [])
 
-  const cargarPerfil = async (uid) => {
+  const cargarPerfil = async (userObj, nombreForzado = '') => {
+    const uid = typeof userObj === 'string' ? userObj : userObj?.id
+    const emailUser = typeof userObj === 'object' ? userObj?.email : ''
+    if (!uid) return
+
     const { data } = await supabase.from('perfiles').select('*').eq('id', uid).single()
-    if (data) setPerfil(data)
+    if (data) {
+      setPerfil(data)
+    } else {
+      const nombreBase =
+        nombreForzado ||
+        (emailUser ? emailUser.split('@')[0] : 'Profesor/a')
+      const nuevoPerfil = {
+        id: uid,
+        nombre_completo: nombreBase,
+        rol: 'profe',
+        estado_suscripcion: 'activo',
+        vence_el: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]
+      }
+      const { data: creado } = await supabase
+        .from('perfiles')
+        .upsert([nuevoPerfil], { onConflict: 'id' })
+        .select()
+        .single()
+      setPerfil(creado || nuevoPerfil)
+    }
   }
 
   const cargarAnuncioGlobal = async () => {
@@ -123,22 +146,37 @@ export default function Home() {
   const handleAuth = async (e) => {
     e.preventDefault()
     if (modoAuth === 'login') {
-      const { error } = await supabase.auth.signInWithPassword({ email: emailInput, password: passInput })
-      if (error) alert('Error: ' + error.message)
-    } else {
-      const { data, error } = await supabase.auth.signUp({ email: emailInput, password: passInput })
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: emailInput,
+        password: passInput
+      })
       if (error) {
         alert('Error: ' + error.message)
       } else if (data.user) {
-        await supabase.from('perfiles').insert([
-          {
-            id: data.user.id,
-            nombre_completo: nombreInput,
-            rol: 'profe',
-            estado_suscripcion: 'activo',
-            vence_el: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]
-          }
-        ])
+        await cargarPerfil(data.user)
+      }
+    } else {
+      const { data, error } = await supabase.auth.signUp({
+        email: emailInput,
+        password: passInput
+      })
+      if (error) {
+        alert('Error: ' + error.message)
+      } else if (data.user) {
+        const nombreLimpio = nombreInput.trim() || emailInput.split('@')[0]
+        await supabase.from('perfiles').upsert(
+          [
+            {
+              id: data.user.id,
+              nombre_completo: nombreLimpio,
+              rol: 'profe',
+              estado_suscripcion: 'activo',
+              vence_el: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]
+            }
+          ],
+          { onConflict: 'id' }
+        )
+        await cargarPerfil(data.user, nombreLimpio)
         alert('¡Cuenta creada con éxito!')
       }
     }
@@ -153,7 +191,11 @@ export default function Home() {
   useEffect(() => {
     if (!usuario) return
     async function cargarCursos() {
-      const { data } = await supabase.from('cursos').select('*').order('nombre')
+      const { data } = await supabase
+        .from('cursos')
+        .select('*')
+        .eq('user_id', usuario.id)
+        .order('nombre')
       if (data && data.length > 0) {
         setCursos(data)
         setCursoSeleccionado(data[0].id)
@@ -162,6 +204,7 @@ export default function Home() {
         setCursos([])
         setCursoSeleccionado('')
         setCursoEventoId('')
+        setAlumnos([])
       }
     }
     cargarCursos()
@@ -210,7 +253,6 @@ export default function Home() {
     const totalClasesLibro = clasesGuardadas.length
     const clasesDesarrolladas = Math.max(totalClasesLibro, diasConAsistencia)
 
-    // Calificaciones y núcleos detectados
     const notasFinales = []
     const nucleosConActividad = new Set()
 
@@ -350,9 +392,11 @@ export default function Home() {
   }, [pestaña, cursoSeleccionado, alumnos, usuario, mesSeleccionado])
 
   const cargarAgenda = async () => {
+    if (!usuario) return
     const { data } = await supabase
       .from('agenda')
       .select('*, cursos(nombre)')
+      .eq('user_id', usuario.id)
       .order('fecha', { ascending: true })
     if (data) setAgendaEventos(data)
   }
@@ -389,9 +433,11 @@ export default function Home() {
   }
 
   const cargarAusenciasDocentes = async () => {
+    if (!usuario) return
     const { data } = await supabase
       .from('licencias_docentes')
       .select('*')
+      .eq('user_id', usuario.id)
       .order('fecha', { ascending: false })
     if (data) setHistorialAusencias(data)
   }
@@ -760,7 +806,6 @@ export default function Home() {
     }
   }
 
-  // Valores calculados para Informe de Cierre Anual del curso activo
   const clasesPlanificadasVal = Number(clasesPlanificadasPorCurso[cursoSeleccionado] ?? 100)
   const clasesDesarrolladasVal = informeCursoStats.clasesDesarrolladas || 0
   const pctClasesDesarrolladas =
@@ -2957,7 +3002,6 @@ export default function Home() {
             </div>
           </div>
 
-          {/* Bloque de Cierre Anual / Memoria Institucional */}
           <div
             style={{
               backgroundColor: '#0f172a',
