@@ -534,7 +534,7 @@ export default function Home() {
   }, [pestaña, alumnoInformeId])
 
   useEffect(() => {
-    if (esAdmin) {
+    if (esAdmin && pestaña === 'adminPanel') {
       cargarProfesAdmin()
     }
   }, [pestaña, esAdmin])
@@ -3813,7 +3813,36 @@ export default function Home() {
             </ul>
           )}
 
-          <h4 style={{ color: '#cbd5e1', marginBottom: '10px' }}>Profesores Registrados:</h4>
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              marginBottom: '10px',
+              gap: '8px',
+              flexWrap: 'wrap'
+            }}
+          >
+            <h4 style={{ color: '#cbd5e1', margin: 0 }}>
+              Profesores Registrados ({listaProfesAdmin.length}):
+            </h4>
+            <button
+              onClick={cargarProfesAdmin}
+              style={{
+                padding: '6px 12px',
+                backgroundColor: '#2563eb',
+                color: '#fff',
+                border: 'none',
+                borderRadius: '6px',
+                fontWeight: 'bold',
+                fontSize: '11px',
+                cursor: 'pointer'
+              }}
+            >
+              🔄 Actualizar Lista
+            </button>
+          </div>
+
           <ul style={{ listStyle: 'none', padding: 0 }}>
             {listaProfesAdmin.map((p) => (
               <li
@@ -3837,7 +3866,7 @@ export default function Home() {
                   }}
                 >
                   <div>
-                    <strong>{p.nombre_completo || 'Profe'}</strong> ({p.rol})
+                    <strong>{p.nombre_completo || 'Profe'}</strong> ({p.rol || 'profe'})
                     <br />
                     <span style={{ fontSize: '12px', color: '#94a3b8' }}>
                       Estado: {p.estado_suscripcion || 'activo'} | Vence el:{' '}
