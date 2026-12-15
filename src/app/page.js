@@ -80,6 +80,10 @@ export default function Home() {
   const logoSrc = '/icon.png'
   const MI_WHATSAPP = '5493516826342'
 
+  const esAdmin =
+    perfil?.rol === 'admin' ||
+    usuario?.email?.toLowerCase() === 'nikolasfiori@gmail.com'
+
   const formatearFechaISO = (dateObj) => {
     const y = dateObj.getFullYear()
     const m = String(dateObj.getMonth() + 1).padStart(2, '0')
@@ -135,12 +139,17 @@ export default function Home() {
       const nombreBase =
         nombreForzado ||
         (emailUser ? emailUser.split('@')[0] : 'Profesor/a')
+      const esMailAdmin = emailUser?.toLowerCase() === 'nikolasfiori@gmail.com'
       const nuevoPerfil = {
         id: uid,
-        nombre_completo: nombreBase,
-        rol: 'profe',
-        estado_suscripcion: esRegistroNuevo ? 'pendiente' : 'activo',
-        vence_el: esRegistroNuevo ? null : formatearFechaISO(new Date(Date.now() + 15 * 24 * 60 * 60 * 1000))
+        nombre_completo: esMailAdmin ? 'Profesor Nicolás Fiori' : nombreBase,
+        rol: esMailAdmin ? 'admin' : 'profe',
+        estado_suscripcion: esMailAdmin ? 'activo' : esRegistroNuevo ? 'pendiente' : 'activo',
+        vence_el: esMailAdmin
+          ? '2099-12-31'
+          : esRegistroNuevo
+          ? null
+          : formatearFechaISO(new Date(Date.now() + 15 * 24 * 60 * 60 * 1000))
       }
       const { data: creado } = await supabase
         .from('perfiles')
@@ -525,10 +534,10 @@ export default function Home() {
   }, [pestaña, alumnoInformeId])
 
   useEffect(() => {
-    if (perfil?.rol === 'admin') {
+    if (esAdmin) {
       cargarProfesAdmin()
     }
-  }, [pestaña, perfil])
+  }, [pestaña, esAdmin])
 
   const cargarProfesAdmin = async () => {
     const { data, error } = await supabase
@@ -617,7 +626,7 @@ export default function Home() {
   }
 
   const crearCurso = async () => {
-    if (cursos.length >= 20 && perfil?.rol !== 'admin') {
+    if (cursos.length >= 20 && !esAdmin) {
       alert('Límite de 20 cursos alcanzado.')
       return
     }
@@ -644,7 +653,7 @@ export default function Home() {
   }
 
   const agregarAlumnoIndividual = async () => {
-    if (alumnos.length >= 60 && perfil?.rol !== 'admin') {
+    if (alumnos.length >= 60 && !esAdmin) {
       alert('Límite de 60 alumnos alcanzado.')
       return
     }
@@ -672,7 +681,7 @@ export default function Home() {
 
   const procesarCargaMasiva = async () => {
     const lineas = textoCargaMasiva.split('\n').filter((l) => l.trim() !== '')
-    if (alumnos.length + lineas.length > 60 && perfil?.rol !== 'admin') {
+    if (alumnos.length + lineas.length > 60 && !esAdmin) {
       alert('Supera el límite de 60 alumnos por curso.')
       return
     }
@@ -1073,7 +1082,7 @@ export default function Home() {
   }
 
   const cuentaPendiente =
-    perfil?.rol !== 'admin' && perfil?.estado_suscripcion === 'pendiente'
+    !esAdmin && perfil?.estado_suscripcion === 'pendiente'
 
   if (cuentaPendiente) {
     return (
@@ -1139,7 +1148,7 @@ export default function Home() {
           (1000 * 60 * 60 * 24)
       )
     : 0
-  const suscripcionVencida = diasRestantes <= 0 && perfil?.rol !== 'admin'
+  const suscripcionVencida = diasRestantes <= 0 && !esAdmin
 
   if (suscripcionVencida) {
     return (
@@ -1244,7 +1253,7 @@ export default function Home() {
         </div>
       )}
 
-      {perfil?.rol === 'admin' && pendientesAprobacionAdmin.length > 0 && (
+      {esAdmin && pendientesAprobacionAdmin.length > 0 && (
         <div
           className="no-print"
           style={{
@@ -1284,7 +1293,7 @@ export default function Home() {
         </div>
       )}
 
-      {diasRestantes <= 5 && perfil?.rol !== 'admin' && (
+      {diasRestantes <= 5 && !esAdmin && (
         <div
           style={{
             backgroundColor: '#854d0e',
@@ -1343,7 +1352,7 @@ export default function Home() {
             {nombreVisibleDocente}
           </h1>
           <span style={{ color: '#94a3b8', fontSize: '12px' }}>
-            {usuario.email} {perfil?.rol === 'admin' && '👑 (ADMIN)'}
+            {usuario.email} {esAdmin && '👑 (ADMIN)'}
           </span>
         </div>
         <div className="no-print" style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
@@ -1730,7 +1739,7 @@ export default function Home() {
         >
           ⚙️ Cursos
         </button>
-        {perfil?.rol === 'admin' && (
+        {esAdmin && (
           <button
             onClick={() => setPestaña('adminPanel')}
             style={{
@@ -3681,7 +3690,7 @@ export default function Home() {
         </div>
       )}
 
-      {pestaña === 'adminPanel' && perfil?.rol === 'admin' && (
+      {pestaña === 'adminPanel' && esAdmin && (
         <div
           style={{
             backgroundColor: '#1e293b',
