@@ -118,7 +118,7 @@ export default function Home() {
     const emailUser = typeof userObj === 'object' ? userObj?.email : ''
     if (!uid) return
 
-    const { data } = await supabase.from('perfiles').select('*').eq('id', uid).single()
+    const { data } = await supabase.from('perfiles').select('*').eq('id', uid).maybeSingle()
     if (data) {
       let perfilFinal = data
       if (nombreForzado && (!data.nombre_completo || data.nombre_completo.trim() === '')) {
@@ -127,7 +127,7 @@ export default function Home() {
           .update({ nombre_completo: nombreForzado })
           .eq('id', uid)
           .select()
-          .single()
+          .maybeSingle()
         if (act) perfilFinal = act
       }
       setPerfil(perfilFinal)
@@ -146,7 +146,7 @@ export default function Home() {
         .from('perfiles')
         .upsert([nuevoPerfil], { onConflict: 'id' })
         .select()
-        .single()
+        .maybeSingle()
       setPerfil(creado || nuevoPerfil)
     }
   }
@@ -204,6 +204,7 @@ export default function Home() {
     await supabase.auth.signOut()
     setUsuario(null)
     setPerfil(null)
+    setPestaña('asistencia')
   }
 
   useEffect(() => {
@@ -565,7 +566,7 @@ export default function Home() {
   }
 
   const extenderSuscripcionAdmin = async (id, dias) => {
-    const { data: p } = await supabase.from('perfiles').select('vence_el').eq('id', id).single()
+    const { data: p } = await supabase.from('perfiles').select('vence_el').eq('id', id).maybeSingle()
     const hoyDate = new Date(hoyStr + 'T00:00:00')
     const venceActual = p?.vence_el ? new Date(p.vence_el + 'T00:00:00') : null
     const fechaBase = venceActual && venceActual >= hoyDate ? venceActual : hoyDate
