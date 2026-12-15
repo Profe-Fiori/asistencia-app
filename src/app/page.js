@@ -1355,7 +1355,24 @@ export default function Home() {
             {usuario.email} {esAdmin && '👑 (ADMIN)'}
           </span>
         </div>
-        <div className="no-print" style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+        <div className="no-print" style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+          {esAdmin && (
+            <button
+              onClick={() => setPestaña('adminPanel')}
+              style={{
+                padding: '6px 10px',
+                backgroundColor: pestaña === 'adminPanel' ? '#16a34a' : '#eab308',
+                color: pestaña === 'adminPanel' ? '#fff' : '#0f172a',
+                border: 'none',
+                borderRadius: '6px',
+                fontSize: '11px',
+                fontWeight: 'bold',
+                cursor: 'pointer'
+              }}
+            >
+              👑 Admin{pendientesAprobacionAdmin.length > 0 ? ` (${pendientesAprobacionAdmin.length})` : ''}
+            </button>
+          )}
           <button
             onClick={() => setMostrarAlertas(!mostrarAlertas)}
             style={{
